@@ -20,6 +20,8 @@ env:
   SERVICE_NAME: chabot-service
   SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
   SERVICE_URL: https://chabot-service-oiqefsrguq-an.a.run.app
+  LINE_TASKS_INVOKER_SERVICE_ACCOUNT: line-webhook-invoker@takahashi-451312.iam.gserviceaccount.com
+  LINE_TASKS_INVOKER_SUBJECT: '100779174446637291070'
   APP_ENV: production
 
 jobs:
@@ -67,10 +69,12 @@ jobs:
             tests/unit/test_subscription_checkout.py \
             tests/unit/test_stripe_webhook.py \
             tests/unit/test_core/test_line_id_token.py \
+            tests/unit/test_webhooks/test_line_tasks.py \
             tests/unit/test_clients/test_line.py \
             tests/unit/test_clients/test_stripe.py \
             tests/unit/test_clients/test_vertex_ai.py \
             tests/unit/test_repositories/test_firestore_repositories.py \
+            tests/unit/test_repositories/test_refresh_token.py \
             tests/unit/test_services/test_line_webhook_pipeline.py \
             tests/unit/test_services/test_line_service.py \
             tests/unit/test_services/test_line_admin_flows.py \
@@ -121,6 +125,9 @@ jobs:
         env:
           GITHUB_SHA: ${{ github.sha }}
 
+      # LINE WebhookのCloud Tasksキュー・専用呼び出しSA・IAMはインフラ管理対象。
+      # アプリデプロイCIへIAM管理権限を広げないため、ここでは作成・更新しない。
+
       # Deploy to Cloud Run
       - name: Deploy to Cloud Run
         id: deploy
@@ -133,6 +140,7 @@ jobs:
           echo "Commit: $CURRENT_SHA"
           echo "Short SHA: $CURRENT_SHA_SHORT"
 
+          # RAG生成が90秒超となるため、ワーカー処理完了まで応答を保持できる300秒へ延長。
           gcloud run deploy $SERVICE_NAME \
             --image=$IMAGE_URI \
             --region=$REGION \
@@ -142,10 +150,10 @@ jobs:
             --cpu=1 \
             --max-instances=3 \
             --min-instances=0 \
-            --timeout=60s \
+            --timeout=300s \
             --concurrency=80 \
             --service-account=$SERVICE_ACCOUNT \
-            --set-env-vars="APP_ENV=$APP_ENV,DEBUG=False,GIT_SHA=$CURRENT_SHA_SHORT,DATABASE_BACKEND=firestore,FIRESTORE_PROJECT_ID=$PROJECT_ID,FIRESTORE_DATABASE_ID=chabotline,JWT_ACCESS_TOKEN_EXPIRE_MINUTES=15,JWT_REFRESH_TOKEN_EXPIRE_DAYS=30,LINE_LOGIN_CALLBACK_URL=$SERVICE_URL/api/v1/auth/line/callback,SUBSCRIPTION_BASIC_URL=$SERVICE_URL/api/v1/subscription/checkout/basic,SUBSCRIPTION_PRO_URL=$SERVICE_URL/api/v1/subscription/checkout/pro,SUBSCRIPTION_PLAN_SELECTION_URL=$SERVICE_URL/api/v1/subscription/select,STRIPE_CHECKOUT_SUCCESS_URL=$SERVICE_URL/api/v1/subscription/success,STRIPE_CHECKOUT_CANCEL_URL=$SERVICE_URL/api/v1/subscription/cancel" \
+            --set-env-vars="APP_ENV=$APP_ENV,DEBUG=False,GIT_SHA=$CURRENT_SHA_SHORT,DATABASE_BACKEND=firestore,FIRESTORE_PROJECT_ID=$PROJECT_ID,FIRESTORE_DATABASE_ID=chabotline,JWT_ACCESS_TOKEN_EXPIRE_MINUTES=15,JWT_REFRESH_TOKEN_EXPIRE_DAYS=30,LINE_LOGIN_CALLBACK_URL=$SERVICE_URL/api/v1/auth/line/callback,SUBSCRIPTION_BASIC_URL=$SERVICE_URL/api/v1/subscription/checkout/basic,SUBSCRIPTION_PRO_URL=$SERVICE_URL/api/v1/subscription/checkout/pro,SUBSCRIPTION_PLAN_SELECTION_URL=$SERVICE_URL/api/v1/subscription/select,STRIPE_CHECKOUT_SUCCESS_URL=$SERVICE_URL/api/v1/subscription/success,STRIPE_CHECKOUT_CANCEL_URL=$SERVICE_URL/api/v1/subscription/cancel,LINE_TASKS_ENABLED=true,LINE_TASKS_QUEUE_LOCATION=$REGION,LINE_TASKS_QUEUE_NAME=line-webhook-events,LINE_TASKS_INVOKER_SERVICE_ACCOUNT=$LINE_TASKS_INVOKER_SERVICE_ACCOUNT,LINE_TASKS_INVOKER_SUBJECT=$LINE_TASKS_INVOKER_SUBJECT,LINE_TASKS_AUDIENCE=$SERVICE_URL" \
             --set-secrets=LINE_CHANNEL_SECRET=line-channel-secret:latest,LINE_CHANNEL_ACCESS_TOKEN=line-channel-access-token:latest,LINE_LOGIN_CHANNEL_ID=line-login-channel-id:latest,LINE_LOGIN_CHANNEL_SECRET=line-login-channel-secret:latest,STRIPE_SECRET_KEY=stripe-secret-key:latest,STRIPE_WEBHOOK_SECRET=stripe-webhook-secret:latest,STRIPE_PUBLISHABLE_KEY=stripe-publishable-key:latest,STRIPE_BASIC_PRICE_ID=stripe-basic-price-id:latest,STRIPE_PRO_PRICE_ID=stripe-pro-price-id:latest,JWT_SECRET_KEYS=JWT_SECRET_KEYS:latest,GOOGLE_PROJECT_ID=google-project-id:latest,GOOGLE_LOCATION=google-location:latest,GOOGLE_CORPUS_ID=GOOGLE_CORPUS_ID:latest,GOOGLE_CORPUS_ID_PLAN1=GOOGLE_CORPUS_ID_PLAN1:latest,JEV_API_KEY=JEV_API_KEY:latest \
             --labels=commit-sha=$CURRENT_SHA_SHORT,deployed-by=github-actions,workflow-run=$GITHUB_RUN_NUMBER
             # [Phase 2: Stripe + SQL 管理] Cloud SQL 作成後に以下を有効化:

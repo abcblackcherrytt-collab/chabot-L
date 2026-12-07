@@ -1,14 +1,41 @@
-"""
-Unit tests for Refresh Token Repository
-リフレッシュトークンリポジトリのユニットテスト
+"""RefreshTokenRepositoryのユニットテスト（現行スキーマ準拠）。
+
+現行モデルはRefreshToken.idをJTIとして兼用し、jti/token_typeカラムは
+持たない。失効状態はis_revoked + revoked_atで管理する。
+本テストはPostgreSQLバックエンド復帰時に備えたリポジトリ契約を、
+SQLiteインメモリDBで検証する。
 """
 
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
 import pytest
-from datetime import datetime, timedelta
-from unittest.mock import MagicMock, AsyncMock
 
 from app.models.refresh_token import RefreshToken
 from app.repositories.refresh_token import RefreshTokenRepository
+
+
+def _utcnow() -> datetime:
+    # SQLiteはタイムゾーン付きdatetimeのオフセットを保持しないため、
+    # リポジトリ比較でaware/naive混在エラーを起こさないようnaiveで統一する。
+    return datetime.utcnow()
+
+
+def _token_data(
+    *,
+    user_id: str,
+    jti: str | None = None,
+    expires_at: datetime | None = None,
+) -> dict:
+    """現行モデルに対応したトークン作成データを返す。"""
+    return {
+        "id": jti or str(uuid4()),
+        "user_id": user_id,
+        "token_hash": f"hash_{uuid4().hex[:12]}",
+        "expires_at": expires_at or (_utcnow() + timedelta(days=7)),
+        "is_revoked": False,
+        "revoked_at": None,
+    }
 
 
 class TestRefreshTokenRepository:
@@ -16,333 +43,185 @@ class TestRefreshTokenRepository:
 
     @pytest.mark.asyncio
     async def test_create_token(self, db_session):
-        """
-        トークン作成が成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+        """id（JTI）指定でトークンを作成できること。"""
         repo = RefreshTokenRepository(db_session)
+        jti = str(uuid4())
 
-        expires_at = datetime.utcnow() + timedelta(days=7)
-        token = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_123",
-            "jti": "jti_123",
-            "token_type": "refresh",
-            "expires_at": expires_at,
-        })
+        token = await repo.create(_token_data(user_id="user123", jti=jti))
 
+        assert token.id == jti
         assert token.user_id == "user123"
-        assert token.token_hash == "hashed_token_123"
-        assert token.jti == "jti_123"
-        assert token.token_type == "refresh"
+        assert token.token_hash
+        assert token.is_revoked is False
         assert token.revoked_at is None
 
     @pytest.mark.asyncio
     async def test_get_by_id(self, db_session):
-        """
-        IDによるトークン取得が成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+        """id（JTI）でトークンを取得できること。"""
         repo = RefreshTokenRepository(db_session)
+        jti = str(uuid4())
+        created = await repo.create(_token_data(user_id="user123", jti=jti))
 
-        # トークンを作成
-        created_token = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_123",
-            "jti": "jti_123",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
+        retrieved = await repo.get_by_id(jti)
 
-        # IDで取得
-        retrieved_token = await repo.get_by_id(created_token.id)
-
-        assert retrieved_token is not None
-        assert retrieved_token.id == created_token.id
-        assert retrieved_token.jti == "jti_123"
+        assert retrieved is not None
+        assert retrieved.id == created.id
+        assert retrieved.user_id == "user123"
 
     @pytest.mark.asyncio
-    async def test_get_by_jti(self, db_session):
-        """
-        JTIによるトークン取得が成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+    async def test_is_token_valid(self, db_session):
+        """有効トークンはTrue、誤ハッシュ・失効トークンはFalseになること。"""
         repo = RefreshTokenRepository(db_session)
+        data = _token_data(user_id="user123")
+        token = await repo.create(data)
 
-        # トークンを作成
-        await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_123",
-            "jti": "jti_123",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
+        assert await repo.is_token_valid(token.id, token.token_hash) is True
+        assert await repo.is_token_valid(token.id, "wrong_hash") is False
 
-        # JTIで取得
-        token = await repo.get_by_jti("jti_123")
-
-        assert token is not None
-        assert token.jti == "jti_123"
-        assert token.user_id == "user123"
+        await repo.revoke_token(token.id)
+        assert await repo.is_token_valid(token.id, token.token_hash) is False
 
     @pytest.mark.asyncio
     async def test_get_valid_tokens_by_user_id(self, db_session):
-        """
-        ユーザーIDによる有効なトークン一覧取得が成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+        """失効済みトークンを除外して有効トークンのみ取得できること。"""
         repo = RefreshTokenRepository(db_session)
+        user_id = str(uuid4())
 
-        # 有効なトークンを作成
-        await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_1",
-            "jti": "jti_1",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
+        await repo.create(_token_data(user_id=user_id))
+        await repo.create(_token_data(user_id=user_id))
+        revoked = await repo.create(_token_data(user_id=user_id))
+        await repo.revoke_token(revoked.id)
 
-        # 別の有効なトークンを作成
-        await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_2",
-            "jti": "jti_2",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
-
-        # 失効したトークンを作成
-        revoked_token = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_3",
-            "jti": "jti_3",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
-        await repo.revoke_token(revoked_token.id)
-
-        # 有効なトークンを取得
-        valid_tokens = await repo.get_valid_tokens_by_user_id(user.id)
+        valid_tokens = await repo.get_valid_tokens_by_user_id(user_id)
 
         assert len(valid_tokens) == 2
-        assert all(token.revoked_at is None for token in valid_tokens)
+        assert all(token.is_revoked is False for token in valid_tokens)
 
     @pytest.mark.asyncio
     async def test_revoke_token(self, db_session):
-        """
-        トークンの失効が成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+        """トークン失効でis_revokedとrevoked_atが設定されること。"""
         repo = RefreshTokenRepository(db_session)
+        token = await repo.create(_token_data(user_id="user123"))
 
-        # トークンを作成
-        token = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_123",
-            "jti": "jti_123",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
+        assert await repo.revoke_token(token.id) is True
 
-        # トークンを失効
-        await repo.revoke_token(token.id)
-
-        # 失効を確認
-        revoked_token = await repo.get_by_id(token.id)
-        assert revoked_token.revoked_at is not None
-        assert revoked_token.revoked_at <= datetime.utcnow()
+        revoked = await repo.get_by_id(token.id)
+        assert revoked is not None
+        assert revoked.is_revoked is True
+        assert revoked.revoked_at is not None
 
     @pytest.mark.asyncio
     async def test_rotate_token(self, db_session):
-        """
-        トークンのローテーションが成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+        """旧トークンを失効させつつ新トークンを作成できること。"""
         repo = RefreshTokenRepository(db_session)
+        old = await repo.create(_token_data(user_id="user123"))
+        new_jti = str(uuid4())
+        new_hash = f"hash_{uuid4().hex[:12]}"
 
-        # トークンを作成
-        old_token = await repo.create(
-            user_id=user.id,
-            token_hash="hashed_token_old",
-            jti="jti_old",
-            token_type="refresh",
-            expires_at=datetime.utcnow() + timedelta(days=7),
-        )
-
-        # 新トークンを作成
         new_token = await repo.rotate_token(
-            old_token=old_token,
-            new_token_hash="hashed_token_new",
-            new_jti="jti_new",
-            expires_at=datetime.utcnow() + timedelta(days=7),
+            old_token_id=old.id,
+            new_token_data=_token_data(
+                user_id="user123",
+                jti=new_jti,
+            ) | {"token_hash": new_hash},
         )
 
-        # 新トークンを確認
-        assert new_token.jti == "jti_new"
-        assert new_token.token_hash == "hashed_token_new"
-        assert new_token.user_id == user.id
+        assert new_token.id == new_jti
+        assert new_token.token_hash == new_hash
+        assert new_token.user_id == old.user_id
 
-        # 旧トークンの失効を確認
-        old_token_reloaded = await repo.get_by_id(old_token.id)
-        assert old_token_reloaded.revoked_at is not None
+        old_reloaded = await repo.get_by_id(old.id)
+        assert old_reloaded is not None
+        assert old_reloaded.is_revoked is True
 
     @pytest.mark.asyncio
     async def test_delete_expired_tokens(self, db_session):
-        """
-        有効期限切れのトークン削除が成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+        """期限切れかつ失効済みのトークンだけ削除されること。"""
         repo = RefreshTokenRepository(db_session)
+        user_id = str(uuid4())
 
-        # 有効なトークンを作成
-        valid_token = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_valid",
-            "jti": "jti_valid",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
+        # 残る: 有効期限内・未失効
+        await repo.create(_token_data(user_id=user_id))
 
-        # 有効期限切れのトークンを作成
-        expired_token_1 = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_expired1",
-            "jti": "jti_expired1",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() - timedelta(days=1),
-        })
+        # 残る: 期限切れでも未失効
+        await repo.create(
+            _token_data(user_id=user_id, expires_at=_utcnow() - timedelta(days=1))
+        )
 
-        expired_token_2 = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_expired2",
-            "jti": "jti_expired2",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() - timedelta(days=2),
-        })
+        # 削除対象: 期限切れ・失効済み
+        target = await repo.create(
+            _token_data(user_id=user_id, expires_at=_utcnow() - timedelta(days=2))
+        )
+        await repo.revoke_token(target.id)
 
-        # 有効期限切れのトークンを削除
-        deleted_count = await repo.delete_expired_tokens()
+        deleted_count = await repo.delete_expired_tokens(before_date=datetime.utcnow())
 
-        assert deleted_count == 2
-
-        # 有効なトークンが残っていることを確認
-        remaining_token = await repo.get_by_id(valid_token.id)
-        assert remaining_token is not None
-
-        # 有効期限切れのトークンが削除されていることを確認
-        expired_token_1_reloaded = await repo.get_by_id(expired_token_1.id)
-        expired_token_2_reloaded = await repo.get_by_id(expired_token_2.id)
-        assert expired_token_1_reloaded is None
-        assert expired_token_2_reloaded is None
+        assert deleted_count == 1
+        assert await repo.get_by_id(target.id) is None
 
     @pytest.mark.asyncio
     async def test_cleanup_revoked_tokens(self, db_session):
-        """
-        失効トークンのクリーンアップが成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+        """指定日数より前に失効したトークンだけ削除されること。"""
         repo = RefreshTokenRepository(db_session)
+        user_id = str(uuid4())
 
-        # 有効なトークンを作成
-        valid_token = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_valid",
-            "jti": "jti_valid",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
+        old_revoked = await repo.create(_token_data(user_id=user_id))
+        old_revoked.revoke()
+        # cleanup_revoked_tokensはawareな現在時刻でカットオフを組むため、
+        # 評価対象のrevoked_atだけはawareで揃える（SQLite特有の調整）。
+        old_revoked.revoked_at = datetime.now(timezone.utc) - timedelta(days=40)
 
-        # 30日前に失効したトークンを作成
-        old_revoked_token = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_old_revoked",
-            "jti": "jti_old_revoked",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
-        old_revoked_token.revoked_at = datetime.utcnow() - timedelta(days=30)
-        await db_session.commit()
+        recent_revoked = await repo.create(_token_data(user_id=user_id))
+        recent_revoked.revoke()
+        recent_revoked.revoked_at = datetime.now(timezone.utc) - timedelta(days=1)
+        await db_session.flush()
 
-        # 1日前に失効したトークンを作成
-        recent_revoked_token = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_recent_revoked",
-            "jti": "jti_recent_revoked",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
-        recent_revoked_token.revoked_at = datetime.utcnow() - timedelta(days=1)
-        await db_session.commit()
-
-        # 30日以上前に失効したトークンをクリーンアップ
-        deleted_count = await repo.cleanup_revoked_tokens(days=30)
+        deleted_count = await repo.cleanup_revoked_tokens(days_old=30)
 
         assert deleted_count == 1
-
-        # 有効なトークンと最近失効したトークンが残っていることを確認
-        assert await repo.get_by_id(valid_token.id) is not None
-        assert await repo.get_by_id(recent_revoked_token.id) is not None
-
-        # 30日前に失効したトークンが削除されていることを確認
-        assert await repo.get_by_id(old_revoked_token.id) is None
+        assert await repo.get_by_id(old_revoked.id) is None
+        assert await repo.get_by_id(recent_revoked.id) is not None
 
     @pytest.mark.asyncio
     async def test_revoke_all_user_tokens(self, db_session):
-        """
-        ユーザーの全トークンの失効が成功することをテスト
-        """
-        user = MagicMock()
-        user.id = "user123"
-
+        """ユーザーの全トークンを一括失効できること。"""
         repo = RefreshTokenRepository(db_session)
+        user_id = str(uuid4())
+        token_ids = [
+            (await repo.create(_token_data(user_id=user_id))).id for _ in range(3)
+        ]
 
-        # 複数のトークンを作成
-        token_1 = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_1",
-            "jti": "jti_1",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
-
-        token_2 = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_2",
-            "jti": "jti_2",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
-
-        token_3 = await repo.create({
-            "user_id": user.id,
-            "token_hash": "hashed_token_3",
-            "jti": "jti_3",
-            "token_type": "refresh",
-            "expires_at": datetime.utcnow() + timedelta(days=7),
-        })
-
-        # 全トークンを失効
-        revoked_count = await repo.revoke_all_user_tokens(user.id)
+        revoked_count = await repo.revoke_all_user_tokens(user_id)
 
         assert revoked_count == 3
+        for token_id in token_ids:
+            token = await repo.get_by_id(token_id)
+            assert token is not None
+            assert token.is_revoked is True
 
-        # 全トークンが失効していることを確認
-        assert (await repo.get_by_id(token_1.id)).revoked_at is not None
-        assert (await repo.get_by_id(token_2.id)).revoked_at is not None
-        assert (await repo.get_by_id(token_3.id)).revoked_at is not None
+    @pytest.mark.asyncio
+    async def test_revoke_oldest_tokens(self, db_session):
+        """複数端末上限用に、古いトークンから失効できること。"""
+        repo = RefreshTokenRepository(db_session)
+        user_id = str(uuid4())
+        now = _utcnow()
+
+        oldest = await repo.create(
+            _token_data(user_id=user_id)
+            | {"created_at": now - timedelta(days=3)}
+        )
+        middle = await repo.create(
+            _token_data(user_id=user_id)
+            | {"created_at": now - timedelta(days=2)}
+        )
+        newest = await repo.create(
+            _token_data(user_id=user_id)
+            | {"created_at": now - timedelta(days=1)}
+        )
+
+        revoked_count = await repo.revoke_oldest_tokens(user_id, keep_count=2)
+
+        assert revoked_count == 1
+        assert (await repo.get_by_id(oldest.id)).is_revoked is True
+        assert (await repo.get_by_id(middle.id)).is_revoked is False
+        assert (await repo.get_by_id(newest.id)).is_revoked is False

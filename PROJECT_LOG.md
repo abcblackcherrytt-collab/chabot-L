@@ -2,6 +2,12 @@
 
 ## 未実施・進行中
 
+### #008 進行中 — Cloud Tasksワーカー認証と専用IAMの本番投入
+- 登録日時: 2026-12-07 21:25 JST
+- 内容: Cloud Tasksワーカーを設定欠損時拒否・専用SAのemail/uniqueId完全一致・email_verified=True必須へ強化する。自己TokenCreator付与をworkflowから削除し、専用SA・キュー・Enqueuer/actAs権限・APIを本番プロジェクトへ設定する。main push後のGitHub ActionsでCloud Runへ反映する。
+- 対象: app/core/tasks_security.py, app/core/tasks_queue.py, app/core/config.py, app/server.py, .github/workflows/deploy.yml, .env.example, tests/unit/test_webhooks/test_line_tasks_security.py, tests/unit/test_build_security.py, docs/security-review-muse-2026-12-07.md
+- 検証: 全unit 304件合格、compileall合格、git diff --check合格。Cloud Tasks実配送・実LINE返信はデプロイ後確認。
+
 ### #004 未実施 — Vertex AI RAGコーパスの重複解消
 - 登録日時: 2026-10-20 15:15 JST
 - 内容: chabot_ankleコーパス（2267637179171733504）内の重複文書（ankle_journal.md 2件）を1件へ削減する。後から作成されたchabot_insoleコーパス（8413080345695485952）を削除し、正本（3097425410514747392）へ統一する。
@@ -15,6 +21,20 @@
 - 備考: 未設定でもエラーにならず、従来のプラン別コーパスで動作する。
 
 ## 実施済み(新しい順)
+
+### #007 実施済み — Refresh Token unitテストの現行スキーマ準拠化
+- 実施日時: 2026-11-16 10:42 JST
+- 変更内容: 初期コミット由来の旧スキーマ（jti/token_typeカラム）を前提とした tests/unit/test_repositories/test_refresh_token.py を全て書き換え、現行モデル（idがJTIを兼用、is_revoked + revoked_atで失効管理）と現行リポジトリAPI（rotate_token(old_token_id, new_token_data)、cleanup_revoked_tokens(days_old)）へ準拠させた。SQLiteがタイムゾーン付きdatetimeのオフセットを保持しないことに起因するaware/naive比較エラーはテスト側で調整。app本体・モデル・リポジトリのコード変更は行っていない（本番Firestore経路への影響なし）。デプロイ品質ゲートへ当該テストを追加し、回帰防止を図った。
+- 対象: tests/unit/test_repositories/test_refresh_token.py, .github/workflows/deploy.yml
+- 検証: 当該テスト10件合格、全unit 291件合格（従来の既知9失敗を解消し全緑化）、git diff --check合格。
+- 本番反映: 不要（テスト・CI設定のみ。次回デプロイCIから品質ゲート対象）。
+
+### #006 実施済み — LINE WebhookのCloud Tasks経由処理への移行
+- 実施日時: 2026-11-16 10:32 JST
+- 変更内容: LINE Webhook受信時にCloud Tasksへイベント単位でタスク登録し即座に200を返す方式へ変更。OIDC認証ワーカー `/api/v1/webhooks/line-worker` がLINE返信完了までHTTPリクエストを維持し、Cloud Runリクエストベース課金の応答後CPU制限を回避する。webhookEventId単位のFirestore claim（`line_webhook_event_claims`）で二重返信・二重回数加算を防止し、タスク登録失敗時は従来のインライン処理へフォールバック。Cloud Runタイムアウトを60秒→300秒へ延長し、デプロイワークフローへキュー作成・SA自己TokenCreator付与・LINE_TASKS_* 環境変数を追加。`min-instances=0`・リクエストベース課金・`max-instances=3`は維持（無課金方針）。
+- 対象: app/api/v1/webhooks/line.py, app/core/tasks_queue.py, app/core/tasks_security.py, app/core/config.py, app/repositories/firestore_webhook_claim_repository.py, app/server.py, requirements.txt, .env.example, .github/workflows/deploy.yml, tests/unit/test_webhooks/test_line_tasks.py
+- 検証: 新規unit 8件を含む対象テスト40件合格、全unit 281件合格（既知のRefresh Token 9件は本変更と無関係の既存失敗）、app配下のcompileall合格、deploy.ymlのYAML検証合格。
+- 本番反映: 未実施（次回main push時のGitHub Actionsでキュー・IAM・新環境変数とともに反映予定）。反映後に実端末で初回・2回目の返信時間を再計測する。
 
 ### #005 実施済み — 管理統計の廃止とユーザー検索限定化
 - 実施日時: 2026-10-23 12:56 JST

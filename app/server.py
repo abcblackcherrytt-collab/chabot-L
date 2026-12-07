@@ -16,6 +16,10 @@ from app.api.v1.webhooks.line import router as line_webhook_router
 from app.core.config import settings
 from app.core.firestore import close_firestore_client, get_firestore_client
 from app.core.http_security import SecurityHeadersMiddleware
+from app.core.tasks_queue import (
+    close_tasks_queue_client,
+    validate_line_tasks_configuration,
+)
 from app.services.line_service import LineService
 from app.services.rag_service import RAGService
 
@@ -42,6 +46,10 @@ async def lifespan(app: FastAPI):
     # 起動時の処理
     logger.info(f"Starting {settings.app_name} ({settings.app_env})")
 
+    # 認証設定が不備のままワーカーだけ公開される状態を防ぐ。
+    # 一時的なCloud Tasks通信障害によるインラインフォールバックとは区別する。
+    validate_line_tasks_configuration()
+
     if settings.database_backend == "firestore":
         await get_firestore_client()
 
@@ -62,6 +70,7 @@ async def lifespan(app: FastAPI):
     # LINE クライアントのHTTP接続を閉じる
     if hasattr(app.state, "line_service") and app.state.line_service:
         await app.state.line_service.client.close()
+    await close_tasks_queue_client()
     if settings.database_backend == "firestore":
         await close_firestore_client()
 

@@ -56,6 +56,28 @@ class Settings(BaseSettings):
     firestore_project_id: str = "takahashi-451312"
     firestore_database_id: str = "chabotline"
 
+    # LINE WebhookのCloud Tasksキュー処理設定。
+    # 有効時はLINE Webhookを即座に200応答し、回答処理をCloud Tasks経由の
+    # ワーカーエンドポイントへ移す。Cloud Runのリクエストベース課金では
+    # 応答後にCPUが制限されるため、処理中はHTTPリクエストを維持する。
+    # Falseのときは従来どおりFastAPI BackgroundTasksで処理する。
+    line_tasks_enabled: bool = False
+    # Cloud Tasksキューのリージョンとキュー名（Cloud Runと同一プロジェクト）。
+    line_tasks_queue_location: str = "asia-northeast1"
+    line_tasks_queue_name: str = "line-webhook-events"
+    # タスク発行先プロジェクトID（空ならFirestoreと同じプロジェクト）。
+    line_tasks_project_id: str = ""
+    # OIDCトークン署名用サービスアカウントと、ワーカー呼び出しのaudience
+    # （本番はCloud RunサービスURL）。subjectはサービスアカウントのuniqueId。
+    # 空の項目がある場合は無効扱いでインライン処理へフォールバックし、
+    # ワーカーは認証設定不備として要求を拒否する。
+    line_tasks_invoker_service_account: str = ""
+    line_tasks_invoker_subject: str = ""
+    line_tasks_audience: str = ""
+    # 同一イベント重複排除用claimの有効期間（秒）。この時間を過ぎた
+    # processing状態のclaimは再取得できる（ワーカークラッシュ時の自己回復用）。
+    line_tasks_claim_ttl_seconds: int = 900
+
     # JWT認証設定（カンマ区切りの文字列で指定）
     jwt_secret_keys: str = "your-secret-key-here"
     jwt_algorithm: str = "HS256"

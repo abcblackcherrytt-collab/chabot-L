@@ -1,6 +1,6 @@
 # Chabot（LINE版）プロジェクト計画・進捗
 
-> **更新日**: 2026-11-16（assessment質問のself.md優先検索を本番反映）
+> **更新日**: 2026-12-07（Muse共有前のセキュリティ修正・Cloud Tasks認証/IAM再評価）
 > **対象GCP**: `takahashi-451312`
 > **Cloud Runリージョン**: `asia-northeast1`
 > **進捗表記**: `[x]` 完了 / `[ ]` 未完了 / `[保留]` 現在は実施しない
@@ -10,11 +10,11 @@
 
 ## 0. 現在の結論
 
+**2026-12-07 Muse共有前のセキュリティ対応（コード・Cloud Tasks基盤実施済み・デプロイ実行中）**: Lunaサブエージェント（利用可能モデル `gpt-5.6-luna`）でdeploy.ymlの継続行を切っていたコメントを移動し、実Cloudコマンドを呼ばない回帰テストを追加。履歴内DBパスワードはユーザーが未使用ダミーと確認したため、秘密漏えいの高優先度判定を取り下げ、履歴強制置換・資格情報変更は不要とした。Cloud Tasks目的のSA自己TokenCreatorは不要と判断し、workflowから削除。専用SA `line-webhook-invoker`（uniqueId固定）・キュー・Enqueuer/actAs権限・Cloud Tasks APIを本番プロジェクトへ設定した。ワーカーは設定欠損時拒否、email/sub完全一致、`email_verified is True` を必須化し、起動時設定検査を追加した。全unit 304件・compileall・diff check合格。詳細は [セキュリティ再評価と実装記録](docs/security-review-muse-2026-12-07.md)。Cloud Tasks実配送と実LINE返信のE2Eはデプロイ後の残課題。
+
 **2026-11-02 添削メモの共有**: `docs/wording-memory/corrections.md` にassessmentの用語・表現添削を出所・確認状態・適用範囲付きで保存。共通スキル `~/.codex/skills/clinical-wording-memory` とChabot／rag_source両方のAGENTS.mdから参照する。新規添削は同じ正本へ追記し、文献的事実と表現の好みを区別する。ローカル設定のみでコーパス同期・本番反映は行わない。
 
 **2026-11-16 assessment質問のself.md優先検索（本番反映済み）**: Jev前段分類で question_type=assessment のときだけ、対象関節コーパス内の {関節名}_self.md をRAGファイル特定（5分キャッシュ）してファイル限定検索を行い、同じコーパス全体の検索結果と区別して回答生成LLMへ渡す。LLMにはself.mdの評価方針・判断順序を回答の軸とし、他資料で根拠・適用条件・矛盾を確認する専用指示を追加した。self.md未検出・関連chunkなし・検索失敗時は従来のRAGツール経路へフォールバックする。実コーパス（shoulder）でファイル特定とファイル限定検索（関連4件）を確認、全unit 293件が合格。コミット 0a0234d、GitHub Actions run 43789837766 成功により Cloud Run chabot-service-00060-bj8 へ反映し、/health 200・デプロイ後ERRORログ0件を確認。実LINE端末でのassessment出力確認は未実施。
-
-**2026-11-16 assessment質問のself.md優先検索（コード実装済み・本番未反映）**: Jev前段分類で question_type=assessment のときだけ、対象関節コーパス内の {関節名}_self.md をRAGファイル特定（5分キャッシュ）してファイル限定検索を行い、同じコーパス全体の検索結果と区別して回答生成LLMへ渡す。LLMにはself.mdの評価方針・判断順序を回答の軸とし、他資料で根拠・適用条件・矛盾を確認する専用指示を追加した。self.md未検出・関連chunkなし・検索失敗時は従来のRAGツール経路へフォールバックする。実コーパス（shoulder）でファイル特定とファイル限定検索（関連4件）を確認、全unit 293件が合格。本番デプロイと実LINE端末でのassessment出力確認は未実施。
 
 **2026-11-13 assessment回答の学習継続性（本番反映済み）**: assessment専用指示を、学生・新卒を含む専門職が評価から判断まで追える構成へ更新した。評価項目は最大3項目だが説明が浅くなる場合は2項目に絞り、各項目で評価の目的と所見から考える候補をつなげる。第3段落では最重要の判断を「所見→考えられる状態→次に確認すること」で説明し、不足の指摘は次に確認する項目まで具体化する。ローカルとGitHub ActionsのCI品質ゲート相当256件、compileall、diff checkに成功。コミット `eb6a99e`、GitHub Actions run `43350605833` 成功により Cloud Run `chabot-service-00059-59l` へ100%トラフィックで反映し、`/health` 200、デプロイ後15分のERRORログ0件を確認した。実LINE端末でのassessment出力確認は未実施。
 
@@ -26,6 +26,10 @@
 
 1. **本番版**: LINE Bot + Vertex AI RAG + FirestoreのPhase 2版がCloud Runで稼働中
 2. **次の検証**: 実LINEユーザーで回数制限・プラン別コーパス・follow/message/unfollowをE2E確認する
+
+**2026-11-16 LINE WebhookのCloud Tasks経由処理（コード実装済み・本番未反映）**: 実端末で初回・2回目とも約90秒の返信遅延が報告され、本番ログ（同日10:13〜10:15 JST）でインスタンス起動約9秒に対し、RAG処理全体88秒・返信API完了まで約130秒を確認した。FastAPI BackgroundTasksによる「200応答後のバックグラウンド処理」が、Cloud Runリクエストベース課金の応答後CPU制限と重なって遅延を増幅している可能性が高い。対策として、LINE Webhook受信時にCloud Tasksへイベント単位でタスク登録して即座に200を返し、OIDC認証されたワーカーエンドポイント（`/api/v1/webhooks/line-worker`）がLINE返信完了までHTTPリクエストを維持する構成へ変更した。webhookEventId単位のFirestore claimで二重返信・二重回数加算を排除し、タスク登録失敗時は従来のインライン処理へフォールバックする。Cloud Runタイムアウトを60秒→300秒へ延長し、キュー作成・ランタイムSAへの自己TokenCreator付与・LINE_TASKS_* 環境変数をデプロイワークフローへ追加した。`min-instances=0`・リクエストベース課金・`max-instances=3`は維持し、無課金方針に沿う。新規unit 8件を含む対象40件と全unit 281件（既知のRefresh Token 9件を除く）が合格。本番デプロイと実端末での返信時間再計測は未実施。
+
+**2026-11-16 Refresh Token unitテストの現行スキーマ準拠化（全unit緑化）**: 旧スキーマ（jti/token_typeカラム）を前提とした初期コミット由来のRefresh Token unit 9件失敗を解消した。原因はコード不具合ではなく、セッション強化コミット（2d14eff）でモデルがid=JTI兼用・is_revoked管理へ変更された後にテストが未更新だったため。テストを現行APIへ書き換え（10件）、デプロイ品質ゲートへ追加した。全unit 291件が合格し、本番（Firestore）への影響なし。PostgreSQLバックエンド復帰時に備えたリポジトリ契約のCoverageを維持するため、テスト・モデル・リポジトリの削除は行っていない。
 
 2026-08-31 現状確認:
 - **実DB確認**: Firestore Nativeデータベース `chabotline`（`nam5`）の存在を確認
@@ -56,7 +60,7 @@
   1. LINE実端末でfollow/message/unfollowとLINE Login復帰をE2E確認
   2. 実Stripe Webhook署名・再送をE2E確認
   3. free 3件 / basic 100件 / pro 500件、コーパス切替、回答構成の差を確認
-  4. Cloud Runのコールドスタート対策（min instanceまたは起動処理軽量化）を費用と比較して決定
+  4. Cloud Runのコールドスタート対策（min instanceまたは起動処理軽量化）を費用と比較して決定（2026-11-16: 返信遅延の主因はコールドスタートではなく応答後処理と判明。Cloud Tasks経由処理をコード実装済み、本番反映・実端末再計測後に判断）
   5. 管理UIの本番実装は完了（単体テスト済み）。管理サービスのIAP・IAM・デプロイは別作業として保留する
 - **freeプラン上限超過メッセージ（本番反映済み・実端末未確認）**: 絵文字と個別プランURLの案内を廃止し、Basic/Pro選択画面URL（SUBSCRIPTION_PLAN_SELECTION_URL）、翌日まで待つ案内、継続課金中の料金据え置き案内を表示する文面へ変更した。コミット 248c7ed、Cloud Run chabot-service-00035-drg、GitHub Actions run 35690378112 成功、品質ゲート139件成功、/health・選択画面・select.css・Basic導線303を確認済み
 - **回答出力構成変更（2026-09-22本番反映済み・実端末表示未確認）**: RAG回答の「回答：／要約：」ラベル付き2ブロックを廃止し、最重要点をまとめた要約1文を最初に置き、2行の空行を挟んで回答本文を続ける構成へ変更した。free/basic/pro別の本文構成指示（結論→理由→確認点／結論→根拠→適用→限界）と文字数制限（全体は原則500字以内）は維持。ローカルでデプロイ品質ゲート133件成功。初回pushはHEADのdocs [skip ci]で起動しなかったため、空コミット b8401f5 で再起動した。GitHub Actions run 35698220400 成功（2m43s）、Cloud Run chabot-service-00036-g8v（GIT_SHA=b8401f5）へ100%トラフィックで反映、/health 200、デプロイ後ERRORログ0件を確認。実LINE端末での新形式表示と保存本文の形式確認が残課題
@@ -513,12 +517,21 @@ FirestoreアクセスとRAG処理の直接並列化案は採用しない。ユ�
 
 2026-08-31のscale-to-zero状態への5件同時疎通では、`max-instances=3` の3インスタンスが起動する間に2件が「利用可能インスタンスなし」でHTTP 500となった。起動後は全endpointが期待どおり応答した。
 
+- [x] LINE Webhook受信をCloud Tasks登録→即200応答へ変更し、OIDC認証ワーカー（`/api/v1/webhooks/line-worker`）が返信完了までリクエストを維持する実装（2026-11-16・コード実装済み・単体テスト合格・本番未反映）
+- [x] webhookEventId単位のFirestore claimによる二重返信・二重回数加算の排除と、タスク登録失敗時のインラインフォールバック（2026-11-16・本番未反映）
+- [x] デプロイワークフローへのCloud Tasksキュー作成・SA自己TokenCreator付与・Cloud Runタイムアウト300秒・LINE_TASKS_* 環境変数の追加（2026-11-16・本番未反映）
+- [x] 2026-12-07: deployコマンドの継続行途中コメントを修正し、timeout・SA・環境変数・Secret参照が同一呼び出しに渡る回帰テストを追加。関連23テスト合格、修正前の不具合検出も確認（ローカル検証済み・本番未反映）。
+- [x] 2026-12-07: Cloud Tasks用SA自己TokenCreatorをworkflowから削除。管理者が管理プロキシでSAのIDトークンを発行する既存権限と区別した。
+- [x] 2026-12-07: 呼び出し専用SA `line-webhook-invoker`（uniqueId `100779174446637291070`）を作成し、Cloud TasksサービスエージェントとBot実行SAへ必要最小限のService Account User、Bot実行SAへCloud Tasks Enqueuerを付与した。Cloud Tasks APIと `line-webhook-events` キューを作成した。
+- [x] 2026-12-07: ワーカー無効時・認証設定欠損時の拒否、許可SAのemail/sub完全一致、email_verified=True必須、起動時設定検査と否定系テストを実装した（[実装記録](docs/security-review-muse-2026-12-07.md)）。
+- [ ] デプロイ後にCloud Tasks実配送と未認証ワーカー拒否を確認し、実LINE端末で初回・2回目の返信時間を再計測する。
+- [ ] 本番デプロイ後、実端末で初回・2回目の返信時間を再計測する（Cloud Tasks経由の効果検証）
 - [ ] `min-instances=1` の費用と、RAG / LINE初期化の遅延・遅延初期化による起動軽量化を比較する
 - [ ] `max-instances=3` の妥当性とGCP上限を確認する
 - [ ] デプロイ後に直列疎通だけでなく、scale-to-zeroからの小規模burst testを追加する
 - [ ] LINE Webhookの再送を前提に、コールドスタート時のユーザー影響を実端末で確認する
 
-常時起動は継続費用が発生するため、今回のデプロイでは `min-instances=0` を維持した。SDK・Firestoreクライアントを遅延/共有化する無償範囲の軽量化は反映済み。
+常時起動は継続費用が発生するため、今回のデプロイでは `min-instances=0` を維持した。SDK・Firestoreクライアントを遅延/共有化する無償範囲の軽量化は反映済み。2026-11-16時点で、実端末の約90秒遅延はコールドスタートではなく応答後処理時間が支配的と判明しており、Cloud Tasks経由処理（本番未反映）で応答後CPU制限を回避した上で、RAG分類・生成の処理時間最適化を再計測後に判断する。
 
 ### P0-9. Vertex AIモデル・SDKの移行
 
