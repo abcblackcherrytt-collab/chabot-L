@@ -2,6 +2,12 @@
 
 ## 未実施・進行中
 
+### #009 進行中 — Cloud Tasks claim Transaction呼び出し修正
+- 登録日時: 2026-12-08 07:20 JST
+- 内容: Cloud Tasks実配送でFirestore AsyncTransactionを直接呼び出したことに起因する500を修正する。`@firestore.async_transactional` 修飾関数へtransactionを渡し、回帰テストを追加して再デプロイする。
+- 対象: app/repositories/firestore_webhook_claim_repository.py, tests/unit/test_repositories/test_firestore_webhook_claim_repository.py, PROJECT_PLAN.md, docs/security-review-muse-2026-12-07.md
+- 検証: 対象22件合格、全unit 306件合格、compileall合格。修正デプロイ後にCloud Tasksタスクの成功を確認する。
+
 ### #008 進行中 — Cloud Tasksワーカー認証と専用IAMの本番投入
 - 登録日時: 2026-12-07 21:25 JST
 - 内容: Cloud Tasksワーカーを設定欠損時拒否・専用SAのemail/uniqueId完全一致・email_verified=True必須へ強化する。自己TokenCreator付与をworkflowから削除し、専用SA・キュー・Enqueuer/actAs権限・APIを本番プロジェクトへ設定する。main push後のGitHub ActionsでCloud Runへ反映する。

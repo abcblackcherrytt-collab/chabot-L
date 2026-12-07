@@ -71,7 +71,7 @@ class FirestoreWebhookEventClaimRepository:
             )
             result["claimed"] = True
 
-        await transaction(claim)
+        await claim(transaction)
         return result["claimed"]
 
     async def mark_completed(self, event_id: str) -> None:

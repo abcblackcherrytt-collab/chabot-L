@@ -10,7 +10,7 @@
 
 ## 0. 現在の結論
 
-**2026-12-07 Muse共有前のセキュリティ対応（コード・Cloud Tasks基盤実施済み・デプロイ実行中）**: Lunaサブエージェント（利用可能モデル `gpt-5.6-luna`）でdeploy.ymlの継続行を切っていたコメントを移動し、実Cloudコマンドを呼ばない回帰テストを追加。履歴内DBパスワードはユーザーが未使用ダミーと確認したため、秘密漏えいの高優先度判定を取り下げ、履歴強制置換・資格情報変更は不要とした。Cloud Tasks目的のSA自己TokenCreatorは不要と判断し、workflowから削除。専用SA `line-webhook-invoker`（uniqueId固定）・キュー・Enqueuer/actAs権限・Cloud Tasks APIを本番プロジェクトへ設定した。ワーカーは設定欠損時拒否、email/sub完全一致、`email_verified is True` を必須化し、起動時設定検査を追加した。全unit 304件・compileall・diff check合格。詳細は [セキュリティ再評価と実装記録](docs/security-review-muse-2026-12-07.md)。Cloud Tasks実配送と実LINE返信のE2Eはデプロイ後の残課題。
+**2026-12-07 Muse共有前のセキュリティ対応（コード・Cloud Tasks基盤実施済み・修正デプロイ実行中）**: Lunaサブエージェント（利用可能モデル `gpt-5.6-luna`）でdeploy.ymlの継続行を切っていたコメントを移動し、実Cloudコマンドを呼ばない回帰テストを追加。履歴内DBパスワードはユーザーが未使用ダミーと確認したため、秘密漏えいの高優先度判定を取り下げ、履歴強制置換・資格情報変更は不要とした。Cloud Tasks目的のSA自己TokenCreatorは不要と判断し、workflowから削除。専用SA `line-webhook-invoker`（uniqueId固定）・キュー・Enqueuer/actAs権限・Cloud Tasks APIを本番プロジェクトへ設定した。ワーカーは設定欠損時拒否、email/sub完全一致、`email_verified is True` を必須化し、起動時設定検査を追加した。初回デプロイとCIは成功し、未認証ワーカーは401・Cloud Tasks OIDC検証は成功。実配送でFirestore claimのTransaction呼び出し不具合を発見し、修正と回帰テストを追加した。全unit 306件・compileall・diff check合格。詳細は [セキュリティ再評価と実装記録](docs/security-review-muse-2026-12-07.md)。修正デプロイ後の実配送と実LINE返信確認が残課題。
 
 **2026-11-02 添削メモの共有**: `docs/wording-memory/corrections.md` にassessmentの用語・表現添削を出所・確認状態・適用範囲付きで保存。共通スキル `~/.codex/skills/clinical-wording-memory` とChabot／rag_source両方のAGENTS.mdから参照する。新規添削は同じ正本へ追記し、文献的事実と表現の好みを区別する。ローカル設定のみでコーパス同期・本番反映は行わない。
 
@@ -524,6 +524,7 @@ FirestoreアクセスとRAG処理の直接並列化案は採用しない。ユ�
 - [x] 2026-12-07: Cloud Tasks用SA自己TokenCreatorをworkflowから削除。管理者が管理プロキシでSAのIDトークンを発行する既存権限と区別した。
 - [x] 2026-12-07: 呼び出し専用SA `line-webhook-invoker`（uniqueId `100779174446637291070`）を作成し、Cloud TasksサービスエージェントとBot実行SAへ必要最小限のService Account User、Bot実行SAへCloud Tasks Enqueuerを付与した。Cloud Tasks APIと `line-webhook-events` キューを作成した。
 - [x] 2026-12-07: ワーカー無効時・認証設定欠損時の拒否、許可SAのemail/sub完全一致、email_verified=True必須、起動時設定検査と否定系テストを実装した（[実装記録](docs/security-review-muse-2026-12-07.md)）。
+- [x] 2026-12-07: 初回Cloud Tasks実配送で `AsyncTransaction` 直接呼び出しによる500を発見し、decorated transaction関数へ渡す修正と回帰テストを追加した。
 - [ ] デプロイ後にCloud Tasks実配送と未認証ワーカー拒否を確認し、実LINE端末で初回・2回目の返信時間を再計測する。
 - [ ] 本番デプロイ後、実端末で初回・2回目の返信時間を再計測する（Cloud Tasks経由の効果検証）
 - [ ] `min-instances=1` の費用と、RAG / LINE初期化の遅延・遅延初期化による起動軽量化を比較する

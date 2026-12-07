@@ -1,6 +1,6 @@
 # Muse共有前セキュリティ確認・修正と提案
 
-確認日: 2026-12-07 JST。高優先度は修正済み。中優先度は認証実装・専用IAM構成・Cloud Tasks準備まで実施し、デプロイを実行中。実LINE端末E2Eは今後確認する。
+確認日: 2026-12-07 JST。高優先度は修正済み。中優先度は認証実装・専用IAM構成・Cloud Tasks準備まで実施し、初回デプロイに成功した。Cloud Tasks実配送検証でclaim Transactionの呼び出し不具合を発見したため修正し、再デプロイを実行中。実LINE端末E2Eは今後確認する。
 
 ## 高優先度: デプロイコマンドの途中終了
 
@@ -119,10 +119,16 @@ if payload.get("sub") != expected_subject:
 - 16/16ケースで提案どおりの判定を確認。現行コードでも正常設定の別アカウントは拒否することを比較確認。
 - `tests/unit/test_webhooks/test_line_tasks_security.py` で主体不一致・設定欠損・`email_verified` 型不一致・起動検査を検証する。
 - `tests/unit/test_build_security.py` でdeployコマンドの引数集約と、専用SA使用・自己TokenCreator不在を検証する。
-- 全unit 304件合格、`compileall` 合格、`git diff --check` 合格。Cloud Tasks実配送と実LINE返信のE2Eはデプロイ後確認する。
+- 全unit 306件合格、`compileall` 合格、`git diff --check` 合格。Cloud Tasks実配送と実LINE返信のE2Eはデプロイ後確認する。
+
+### Cloud Tasks実配送で発見した不具合と修正
+
+初回デプロイ後、未認証ワーカーは401で拒否、Cloud TasksからはGoogle公開鍵取得とOIDC検証まで成功した。続くFirestore claim取得で `TypeError: 'AsyncTransaction' object is not callable` が発生し、ワーカーが500を返した。原因は `firestore_webhook_claim_repository.py` が `AsyncTransaction` オブジェクトを直接呼び出していたこと。
+
+`@firestore.async_transactional` で修飾した関数へtransactionを渡す方式へ修正し、Transaction呼び出し・新鮮なprocessing claimの拒否を回帰テスト化した。
 
 ## 共有・本番反映の残条件
 
 - 履歴内の固定値はユーザー確認により未使用ダミー。これを理由に共有済み履歴を書き換える必要はない。
-- Cloud TasksのAPI/IAM準備、自己TokenCreator付与の削除、認証修正の実装は完了。デプロイ後の実配送・実LINE返信確認が残る。
+- Cloud TasksのAPI/IAM準備、自己TokenCreator付与の削除、認証修正の実装は完了。初回実配送で発見したclaim Transaction不具合も修正済み。再デプロイ後の実配送・実LINE返信確認が残る。
 - `.claude/settings.local.json` は未追跡のローカル設定のまま。今回の高・中の対応で共有対象へ追加していない。
