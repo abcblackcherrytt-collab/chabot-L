@@ -10,7 +10,7 @@
 
 ## 0. 現在の結論
 
-**2026-12-07 Muse共有前のセキュリティ対応（コード・Cloud Tasks基盤実施済み・修正デプロイ実行中）**: Lunaサブエージェント（利用可能モデル `gpt-5.6-luna`）でdeploy.ymlの継続行を切っていたコメントを移動し、実Cloudコマンドを呼ばない回帰テストを追加。履歴内DBパスワードはユーザーが未使用ダミーと確認したため、秘密漏えいの高優先度判定を取り下げ、履歴強制置換・資格情報変更は不要とした。Cloud Tasks目的のSA自己TokenCreatorは不要と判断し、workflowから削除。専用SA `line-webhook-invoker`（uniqueId固定）・キュー・Enqueuer/actAs権限・Cloud Tasks APIを本番プロジェクトへ設定した。ワーカーは設定欠損時拒否、email/sub完全一致、`email_verified is True` を必須化し、起動時設定検査を追加した。初回デプロイとCIは成功し、未認証ワーカーは401・Cloud Tasks OIDC検証は成功。実配送でFirestore claimのTransaction呼び出し不具合を発見し、修正と回帰テストを追加した。全unit 306件・compileall・diff check合格。詳細は [セキュリティ再評価と実装記録](docs/security-review-muse-2026-12-07.md)。修正デプロイ後の実配送と実LINE返信確認が残課題。
+**2026-12-07 Muse共有前のセキュリティ対応（本番反映済み・Cloud Tasks実配送確認済み）**: Lunaサブエージェント（利用可能モデル `gpt-5.6-luna`）でdeploy.ymlの継続行を切っていたコメントを移動し、実Cloudコマンドを呼ばない回帰テストを追加。履歴内DBパスワードはユーザーが未使用ダミーと確認したため、秘密漏えいの高優先度判定を取り下げ、履歴強制置換・資格情報変更は不要とした。Cloud Tasks目的のSA自己TokenCreatorは不要と判断し、workflowから削除。専用SA `line-webhook-invoker`（uniqueId固定）・キュー・Enqueuer/actAs権限・Cloud Tasks APIを本番プロジェクトへ設定した。ワーカーは設定欠損時拒否、email/sub完全一致、`email_verified is True` を必須化し、起動時設定検査を追加した。初回実配送でFirestore claimのTransaction呼び出し不具合を発見し、修正・回帰テスト追加・再デプロイを行った。コミット `68f04bd`・run `47932755477` でCloud Run `chabot-service-00062-982` へ反映し、`/health` 200、未認証ワーカー401、Cloud Tasks OIDC認証→claim→ワーカー完了の実配送200を確認。全unit 306件・compileall・diff check合格。詳細は [セキュリティ再評価と実装記録](docs/security-review-muse-2026-12-07.md)。実LINE返信と返信時間の再計測が残課題。
 
 **2026-11-02 添削メモの共有**: `docs/wording-memory/corrections.md` にassessmentの用語・表現添削を出所・確認状態・適用範囲付きで保存。共通スキル `~/.codex/skills/clinical-wording-memory` とChabot／rag_source両方のAGENTS.mdから参照する。新規添削は同じ正本へ追記し、文献的事実と表現の好みを区別する。ローカル設定のみでコーパス同期・本番反映は行わない。
 
@@ -27,7 +27,7 @@
 1. **本番版**: LINE Bot + Vertex AI RAG + FirestoreのPhase 2版がCloud Runで稼働中
 2. **次の検証**: 実LINEユーザーで回数制限・プラン別コーパス・follow/message/unfollowをE2E確認する
 
-**2026-11-16 LINE WebhookのCloud Tasks経由処理（コード実装済み・本番未反映）**: 実端末で初回・2回目とも約90秒の返信遅延が報告され、本番ログ（同日10:13〜10:15 JST）でインスタンス起動約9秒に対し、RAG処理全体88秒・返信API完了まで約130秒を確認した。FastAPI BackgroundTasksによる「200応答後のバックグラウンド処理」が、Cloud Runリクエストベース課金の応答後CPU制限と重なって遅延を増幅している可能性が高い。対策として、LINE Webhook受信時にCloud Tasksへイベント単位でタスク登録して即座に200を返し、OIDC認証されたワーカーエンドポイント（`/api/v1/webhooks/line-worker`）がLINE返信完了までHTTPリクエストを維持する構成へ変更した。webhookEventId単位のFirestore claimで二重返信・二重回数加算を排除し、タスク登録失敗時は従来のインライン処理へフォールバックする。Cloud Runタイムアウトを60秒→300秒へ延長し、キュー作成・ランタイムSAへの自己TokenCreator付与・LINE_TASKS_* 環境変数をデプロイワークフローへ追加した。`min-instances=0`・リクエストベース課金・`max-instances=3`は維持し、無課金方針に沿う。新規unit 8件を含む対象40件と全unit 281件（既知のRefresh Token 9件を除く）が合格。本番デプロイと実端末での返信時間再計測は未実施。
+**2026-11-16 LINE WebhookのCloud Tasks経由処理（2026-12-07本番反映済み・実端末未確認）**: 実端末で初回・2回目とも約90秒の返信遅延が報告され、本番ログ（同日10:13〜10:15 JST）でインスタンス起動約9秒に対し、RAG処理全体88秒・返信API完了まで約130秒を確認した。FastAPI BackgroundTasksによる「200応答後のバックグラウンド処理」が、Cloud Runリクエストベース課金の応答後CPU制限と重なって遅延を増幅している可能性が高い。対策として、LINE Webhook受信時にCloud Tasksへイベント単位でタスク登録して即座に200を返し、OIDC認証されたワーカーエンドポイント（`/api/v1/webhooks/line-worker`）がLINE返信完了までHTTPリクエストを維持する構成へ変更した。webhookEventId単位のFirestore claimで二重返信・二重回数加算を排除し、タスク登録失敗時は従来のインライン処理へフォールバックする。Cloud Runタイムアウトを60秒→300秒へ延長した。`min-instances=0`・リクエストベース課金・`max-instances=3`は維持する。2026-12-07に専用SA・キュー・IAM構成と認証強化を含めて本番反映し、安全なCloud Tasks実配送で200を確認した。実端末での返信時間再計測は未実施。
 
 **2026-11-16 Refresh Token unitテストの現行スキーマ準拠化（全unit緑化）**: 旧スキーマ（jti/token_typeカラム）を前提とした初期コミット由来のRefresh Token unit 9件失敗を解消した。原因はコード不具合ではなく、セッション強化コミット（2d14eff）でモデルがid=JTI兼用・is_revoked管理へ変更された後にテストが未更新だったため。テストを現行APIへ書き換え（10件）、デプロイ品質ゲートへ追加した。全unit 291件が合格し、本番（Firestore）への影響なし。PostgreSQLバックエンド復帰時に備えたリポジトリ契約のCoverageを維持するため、テスト・モデル・リポジトリの削除は行っていない。
 
@@ -517,15 +517,16 @@ FirestoreアクセスとRAG処理の直接並列化案は採用しない。ユ�
 
 2026-08-31のscale-to-zero状態への5件同時疎通では、`max-instances=3` の3インスタンスが起動する間に2件が「利用可能インスタンスなし」でHTTP 500となった。起動後は全endpointが期待どおり応答した。
 
-- [x] LINE Webhook受信をCloud Tasks登録→即200応答へ変更し、OIDC認証ワーカー（`/api/v1/webhooks/line-worker`）が返信完了までリクエストを維持する実装（2026-11-16・コード実装済み・単体テスト合格・本番未反映）
-- [x] webhookEventId単位のFirestore claimによる二重返信・二重回数加算の排除と、タスク登録失敗時のインラインフォールバック（2026-11-16・本番未反映）
-- [x] デプロイワークフローへのCloud Tasksキュー作成・SA自己TokenCreator付与・Cloud Runタイムアウト300秒・LINE_TASKS_* 環境変数の追加（2026-11-16・本番未反映）
+- [x] LINE Webhook受信をCloud Tasks登録→即200応答へ変更し、OIDC認証ワーカー（`/api/v1/webhooks/line-worker`）が返信完了までリクエストを維持する実装（2026-12-07本番反映済み）
+- [x] webhookEventId単位のFirestore claimによる二重返信・二重回数加算の排除と、タスク登録失敗時のインラインフォールバック（2026-12-07本番反映済み）
+- [x] Cloud Runタイムアウト300秒・LINE_TASKS_* 環境変数の本番反映。キュー・IAMはインフラ管理として事前設定し、workflowは自己TokenCreator付与を行わない（2026-12-07本番反映済み）
 - [x] 2026-12-07: deployコマンドの継続行途中コメントを修正し、timeout・SA・環境変数・Secret参照が同一呼び出しに渡る回帰テストを追加。関連23テスト合格、修正前の不具合検出も確認（ローカル検証済み・本番未反映）。
 - [x] 2026-12-07: Cloud Tasks用SA自己TokenCreatorをworkflowから削除。管理者が管理プロキシでSAのIDトークンを発行する既存権限と区別した。
 - [x] 2026-12-07: 呼び出し専用SA `line-webhook-invoker`（uniqueId `100779174446637291070`）を作成し、Cloud TasksサービスエージェントとBot実行SAへ必要最小限のService Account User、Bot実行SAへCloud Tasks Enqueuerを付与した。Cloud Tasks APIと `line-webhook-events` キューを作成した。
 - [x] 2026-12-07: ワーカー無効時・認証設定欠損時の拒否、許可SAのemail/sub完全一致、email_verified=True必須、起動時設定検査と否定系テストを実装した（[実装記録](docs/security-review-muse-2026-12-07.md)）。
 - [x] 2026-12-07: 初回Cloud Tasks実配送で `AsyncTransaction` 直接呼び出しによる500を発見し、decorated transaction関数へ渡す修正と回帰テストを追加した。
-- [ ] デプロイ後にCloud Tasks実配送と未認証ワーカー拒否を確認し、実LINE端末で初回・2回目の返信時間を再計測する。
+- [x] デプロイ後にCloud Tasks実配送と未認証ワーカー拒否を確認した（ワーカー未認証401、Cloud Tasks OIDC→claim→完了で200）。
+- [ ] 実LINE端末で初回・2回目の返信時間を再計測する。
 - [ ] 本番デプロイ後、実端末で初回・2回目の返信時間を再計測する（Cloud Tasks経由の効果検証）
 - [ ] `min-instances=1` の費用と、RAG / LINE初期化の遅延・遅延初期化による起動軽量化を比較する
 - [ ] `max-instances=3` の妥当性とGCP上限を確認する

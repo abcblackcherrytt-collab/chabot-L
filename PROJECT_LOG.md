@@ -2,18 +2,6 @@
 
 ## 未実施・進行中
 
-### #009 進行中 — Cloud Tasks claim Transaction呼び出し修正
-- 登録日時: 2026-12-08 07:20 JST
-- 内容: Cloud Tasks実配送でFirestore AsyncTransactionを直接呼び出したことに起因する500を修正する。`@firestore.async_transactional` 修飾関数へtransactionを渡し、回帰テストを追加して再デプロイする。
-- 対象: app/repositories/firestore_webhook_claim_repository.py, tests/unit/test_repositories/test_firestore_webhook_claim_repository.py, PROJECT_PLAN.md, docs/security-review-muse-2026-12-07.md
-- 検証: 対象22件合格、全unit 306件合格、compileall合格。修正デプロイ後にCloud Tasksタスクの成功を確認する。
-
-### #008 進行中 — Cloud Tasksワーカー認証と専用IAMの本番投入
-- 登録日時: 2026-12-07 21:25 JST
-- 内容: Cloud Tasksワーカーを設定欠損時拒否・専用SAのemail/uniqueId完全一致・email_verified=True必須へ強化する。自己TokenCreator付与をworkflowから削除し、専用SA・キュー・Enqueuer/actAs権限・APIを本番プロジェクトへ設定する。main push後のGitHub ActionsでCloud Runへ反映する。
-- 対象: app/core/tasks_security.py, app/core/tasks_queue.py, app/core/config.py, app/server.py, .github/workflows/deploy.yml, .env.example, tests/unit/test_webhooks/test_line_tasks_security.py, tests/unit/test_build_security.py, docs/security-review-muse-2026-12-07.md
-- 検証: 全unit 304件合格、compileall合格、git diff --check合格。Cloud Tasks実配送・実LINE返信はデプロイ後確認。
-
 ### #004 未実施 — Vertex AI RAGコーパスの重複解消
 - 登録日時: 2026-10-20 15:15 JST
 - 内容: chabot_ankleコーパス（2267637179171733504）内の重複文書（ankle_journal.md 2件）を1件へ削減する。後から作成されたchabot_insoleコーパス（8413080345695485952）を削除し、正本（3097425410514747392）へ統一する。
@@ -27,6 +15,22 @@
 - 備考: 未設定でもエラーにならず、従来のプラン別コーパスで動作する。
 
 ## 実施済み(新しい順)
+
+### #009 実施済み — Cloud Tasks claim Transaction呼び出し修正
+- 登録日時: 2026-12-08 07:20 JST
+- 実施日時: 2026-12-08 07:22 JST
+- 変更内容: Cloud Tasks実配送でFirestore AsyncTransactionを直接呼び出したことに起因する500を修正する。`@firestore.async_transactional` 修飾関数へtransactionを渡し、回帰テストを追加して再デプロイする。
+- 対象: app/repositories/firestore_webhook_claim_repository.py, tests/unit/test_repositories/test_firestore_webhook_claim_repository.py, PROJECT_PLAN.md, docs/security-review-muse-2026-12-07.md
+- 検証: 対象22件合格、全unit 306件合格、compileall合格。修正デプロイ後にCloud Tasksタスクの成功を確認する。
+- 本番反映: コミット 68f04bd・run 47932755477 成功、chabot-service-00062-982 へ反映。テストタスクはOIDC検証・claim・完了で200、タスク削除を確認。
+
+### #008 実施済み — Cloud Tasksワーカー認証と専用IAMの本番投入
+- 登録日時: 2026-12-07 21:25 JST
+- 実施日時: 2026-12-08 07:22 JST
+- 変更内容: Cloud Tasksワーカーを設定欠損時拒否・専用SAのemail/uniqueId完全一致・email_verified=True必須へ強化する。自己TokenCreator付与をworkflowから削除し、専用SA・キュー・Enqueuer/actAs権限・APIを本番プロジェクトへ設定する。main push後のGitHub ActionsでCloud Runへ反映する。
+- 対象: app/core/tasks_security.py, app/core/tasks_queue.py, app/core/config.py, app/server.py, .github/workflows/deploy.yml, .env.example, tests/unit/test_webhooks/test_line_tasks_security.py, tests/unit/test_build_security.py, docs/security-review-muse-2026-12-07.md
+- 検証: 全unit 304件合格、compileall合格、git diff --check合格。Cloud Tasks実配送・実LINE返信はデプロイ後確認。
+- 本番反映: コミット 8e7f416・run 47820266966 成功、chabot-service-00061-d4p へ反映。未認証ワーカー401とCloud Tasks OIDC検証を確認。実配送で#009の不具合を発見した。
 
 ### #007 実施済み — Refresh Token unitテストの現行スキーマ準拠化
 - 実施日時: 2026-11-16 10:42 JST
