@@ -15,8 +15,8 @@ from app.core.config import settings
 class TestVertexAIClient:
     """Vertex AIクライアントのテストクラス"""
 
-    def test_system_instruction_uses_concise_polite_sarcasm(self):
-        """Phase 1回答方針プロンプトが要約先行構成と辛口表現を保持することを確認する。"""
+    def test_system_instruction_uses_calm_friendly_tone_with_light_humor(self):
+        """Phase 1回答方針プロンプトが要約先行構成と丁寧・控えめユーモア口調を保持することを確認する。"""
         from app.clients.vertex_ai import DEFAULT_SYSTEM_INSTRUCTION
 
         # 要約先行・空行1行・2段落・ラベルなし構成（assessment以外の既定）
@@ -34,10 +34,13 @@ class TestVertexAIClient:
         # assessment専用構成は分離された指示にだけ存在する
         assert "①" not in DEFAULT_SYSTEM_INSTRUCTION
 
-        # 辛口表現
-        assert "少し毒舌で辛口" in DEFAULT_SYSTEM_INSTRUCTION
-        assert "人格や能力ではなく" in DEFAULT_SYSTEM_INSTRUCTION
-        assert "辛口表現は1回答につき原則1か所" in DEFAULT_SYSTEM_INSTRUCTION
+        # 口調: 丁寧で落ち着いた口調と、控えめなユーモア
+        assert "落ち着きと親しみやすさ" in DEFAULT_SYSTEM_INSTRUCTION
+        assert "臨床を一緒に考える先輩のように" in DEFAULT_SYSTEM_INSTRUCTION
+        assert "1回答につき最大1か所" in DEFAULT_SYSTEM_INSTRUCTION
+        assert "ユーザーの知識・能力、患者の症状・苦痛を笑いの対象にせず" in DEFAULT_SYSTEM_INSTRUCTION
+        assert "少し毒舌で辛口" not in DEFAULT_SYSTEM_INSTRUCTION
+        assert "辛口表現の例" not in DEFAULT_SYSTEM_INSTRUCTION
 
         # 丁寧さ
         assert "です・ます" in DEFAULT_SYSTEM_INSTRUCTION
@@ -60,7 +63,7 @@ class TestVertexAIClient:
         for instruction in (free_instruction, basic_instruction, pro_instruction):
             assert "です・ます" in instruction
             assert "全体は500字程度（目安450〜550字）" in instruction
-            assert "辛口表現は1回答につき原則1か所" in instruction
+            assert "1回答につき最大1か所" in instruction
             assert "段落の間には空行を1行だけ" in instruction
             assert "次の2段落だけ" in instruction
             assert "回答：" not in instruction
@@ -185,7 +188,7 @@ class TestVertexAIClient:
                 instruction = client._get_system_instruction(plan, question_type)
                 assert "knowledge/evidence）専用の回答方針" in instruction
                 assert "質問への事実回答だけ" in instruction
-                assert "辛口表現は使わないでください" in instruction
+                assert "ユーモアや軽い言い回しは使わないでください" in instruction
                 assert "起始・停止・支配神経・筋形状" in instruction
                 assert "数値・単位・分類名は取得資料の表記どおり" in instruction
                 assert "推測で埋めないでください" in instruction

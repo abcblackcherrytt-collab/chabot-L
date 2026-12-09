@@ -16,6 +16,14 @@
 
 ## 実施済み(新しい順)
 
+### #010 実施済み — 共通回答プロンプトの口調を控えめユーモアへ変更
+- 登録日時: 2026-12-10 08:15 JST
+- 実施日時: 2026-12-10 08:15 JST
+- 変更内容: DEFAULT_SYSTEM_INSTRUCTIONの「少し毒舌で辛口」・辛口例文3件を廃止し、丁寧で落ち着いた口調（臨床を一緒に考える先輩）と1回答最大1か所の控えめなユーモアへ変更する。不足指摘には理由と次の確認事項を添え、ユーザーの知識・能力や患者の症状を笑いの対象にしない。knowledge/evidenceは「ユーモアや軽い言い回しは使わない」、assessmentは「指摘の言葉だけで終えず」へ文言を統一する。文字数・段落構成は変更しない。
+- 対象: app/clients/vertex_ai.py, tests/unit/test_clients/test_vertex_ai.py, docs/wording-memory/corrections.md, PROJECT_PLAN.md
+- 検証: 該当テスト40件合格、全unit 306件合格。
+- 本番反映: main push後のGitHub ActionsでCloud Runへ反映する（成功後に追記）。
+
 ### #009 実施済み — Cloud Tasks claim Transaction呼び出し修正
 - 登録日時: 2026-12-08 07:20 JST
 - 実施日時: 2026-12-08 07:22 JST
