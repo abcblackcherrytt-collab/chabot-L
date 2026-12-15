@@ -6,7 +6,6 @@ google-cloud-tasksが未インストールの環境でもimportしないよう�
 関数内で行う（ローカルテストは本モジュールの関数をモックして実行する）。
 """
 
-import base64
 import json
 import logging
 import threading
@@ -78,10 +77,7 @@ async def enqueue_line_event(event: Dict[str, Any], event_id: str) -> None:
     location = settings.line_tasks_queue_location
     queue = settings.line_tasks_queue_name
     parent = client.queue_path(project_id, location, queue)
-    payload = json.dumps(
-        {"event": event, "event_id": event_id},
-        ensure_ascii=False,
-    ).encode("utf-8")
+    payload = build_line_task_payload(event, event_id)
     task = {
         # 同名タスクは約1時間の重複登録が拒否され、LINE/Webhook再送による
         # 二重タスク作成を抑える。冪等性の本処理はワーカー側のclaimで行う。
@@ -90,7 +86,7 @@ async def enqueue_line_event(event: Dict[str, Any], event_id: str) -> None:
             "http_method": tasks_v2.HttpMethod.POST,
             "url": resolve_worker_url(),
             "headers": {"Content-Type": "application/json"},
-            "body": base64.urlsafe_b64encode(payload),
+            "body": payload,
             "oidc_token": {
                 "service_account_email": settings.line_tasks_invoker_service_account,
                 "audience": settings.line_tasks_audience,
@@ -104,6 +100,18 @@ async def enqueue_line_event(event: Dict[str, Any], event_id: str) -> None:
         location,
         queue,
     )
+
+
+def build_line_task_payload(event: Dict[str, Any], event_id: str) -> bytes:
+    """Cloud Tasks本文用のJSONバイト列を構築する。
+
+    Python SDKはhttp_request.bodyに生のバイト列を渡すとそのまま配信する。
+    ここで追加のBase64エンコードを施すと、ワーカー側のjson.loadsが失敗する。
+    """
+    return json.dumps(
+        {"event": event, "event_id": event_id},
+        ensure_ascii=False,
+    ).encode("utf-8")
 
 
 async def close_tasks_queue_client() -> None:

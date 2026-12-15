@@ -3,6 +3,7 @@ LINE Webhook エンドポイント
 LINE Messaging APIからのWebhookイベントを処理します。
 """
 
+import base64
 import json
 import logging
 import time
@@ -38,6 +39,31 @@ def _resolve_event_id(event: Dict[str, Any]) -> str:
     if isinstance(event_id, str) and event_id:
         return event_id
     return uuid4().hex
+
+
+def _decode_worker_payload(body: bytes) -> Dict[str, Any]:
+    """ワーカー本文をデコードする。
+
+    新形式は生のJSONバイト列。旧形式（bodyを誤ってBase64エンコードして
+    登録したタスク）はJSON解析失敗時に一度だけBase64デコードして再試行する。
+    いずれも検証は呼び出し側で行うため、不正な値はValueErrorを送出する。
+    """
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        try:
+            decoded = base64.b64decode(body, validate=True)
+            payload = json.loads(decoded)
+        except (
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+            ValueError,
+            TypeError,
+        ):
+            raise ValueError("invalid_worker_payload")
+    if not isinstance(payload, dict):
+        raise ValueError("invalid_worker_payload")
+    return payload
 
 
 async def _process_one_event(
@@ -267,7 +293,7 @@ async def handle_line_worker_event(request: Request) -> Response:
 
     body = await request.body()
     try:
-        payload = json.loads(body)
+        payload = _decode_worker_payload(body)
         event = payload["event"]
         event_id = str(payload["event_id"])
         if not isinstance(event, dict) or not event_id:

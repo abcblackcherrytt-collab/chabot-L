@@ -2,6 +2,9 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
+import base64
+import json
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -271,3 +274,76 @@ async def test_worker_failure_releases_claim_and_returns_500(
     assert response.status_code == 500
     assert fake.released_ids == ["evt-fail"]
     assert fake.completed_ids == []
+
+
+def test_build_line_task_payload_is_raw_json() -> None:
+    """タスク本文は追加のBase64を施さずJSONバイト列のまま渡す。"""
+    from app.core.tasks_queue import build_line_task_payload
+
+    event = _event("evt-raw", message="肩が痛い")
+    body = build_line_task_payload(event, "evt-raw")
+
+    payload = json.loads(body)
+    assert payload == {"event": event, "event_id": "evt-raw"}
+    assert "肩が痛い" in body.decode("utf-8")
+
+
+@pytest.mark.asyncio
+async def test_worker_accepts_legacy_base64_payload(
+    monkeypatch,
+    mock_app_services,
+) -> None:
+    """旧形式（Base64エンコード済み）タスクも一度だけデコードして処理する。"""
+    from app.api.v1.webhooks import line as webhook_module
+
+    monkeypatch.setattr(
+        webhook_module,
+        "verify_line_worker_token",
+        AsyncMock(),
+    )
+    fake = _FakeClaimRepository(claimable=True)
+    monkeypatch.setattr(
+        webhook_module,
+        "FirestoreWebhookEventClaimRepository",
+        lambda: fake,
+    )
+    line_service, _ = mock_app_services
+
+    event = _event("evt-legacy", message="肩が痛い")
+    raw = json.dumps(
+        {"event": event, "event_id": "evt-legacy"},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    legacy_body = base64.b64encode(raw)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        response = await ac.post(
+            WORKER_PATH,
+            headers={"Authorization": "Bearer valid"},
+            content=legacy_body,
+        )
+
+    assert response.status_code == 200
+    assert fake.claimed_ids == ["evt-legacy"]
+    assert fake.completed_ids == ["evt-legacy"]
+    line_service.process_webhook_event.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_worker_rejects_invalid_payload(monkeypatch) -> None:
+    """JSONにもBase64+JSONにもならない本文は400で拒否する。"""
+    from app.api.v1.webhooks import line as webhook_module
+
+    monkeypatch.setattr(
+        webhook_module,
+        "verify_line_worker_token",
+        AsyncMock(),
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        response = await ac.post(
+            WORKER_PATH,
+            headers={"Authorization": "Bearer valid"},
+            content=b"not-json-and-not-base64-json",
+        )
+
+    assert response.status_code == 400
+    assert response.json() == {"error": "invalid_payload"}
