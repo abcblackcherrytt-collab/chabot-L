@@ -314,7 +314,7 @@ async def test_worker_accepts_legacy_base64_payload(
         {"event": event, "event_id": "evt-legacy"},
         ensure_ascii=False,
     ).encode("utf-8")
-    legacy_body = base64.b64encode(raw)
+    legacy_body = base64.urlsafe_b64encode(raw)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.post(
             WORKER_PATH,

@@ -52,7 +52,9 @@ def _decode_worker_payload(body: bytes) -> Dict[str, Any]:
         payload = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError):
         try:
-            decoded = base64.b64decode(body, validate=True)
+            # 旧形式はurlsafe_b64encodeで登録されたため、urlsafe_decodeは
+            # 標準・URLセーフ両方のアルファベットを受け付けて安全に扱える。
+            decoded = base64.urlsafe_b64decode(body)
             payload = json.loads(decoded)
         except (
             json.JSONDecodeError,
