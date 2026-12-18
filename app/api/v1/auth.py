@@ -270,9 +270,7 @@ async def revoke_all_tokens(
 
     # 全トークン失効処理
     if settings.database_backend == "firestore":
-        revoked_count = await firestore_auth.token_repository.revoke_all_user_tokens(
-            request.user_id
-        )
+        revoked_count = await firestore_auth.revoke_all_user_tokens(request.user_id)
     else:
         revoked_count = await AuthService(db).revoke_all_user_tokens(request.user_id)
 

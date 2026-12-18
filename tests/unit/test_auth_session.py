@@ -284,3 +284,26 @@ async def test_line_login_callback_without_return_path_returns_html_not_tokens(
     assert "rotated-refresh" not in response.text
     assert "プラン登録リンク" in response.text
     assert f"{REFRESH_TOKEN_COOKIE_NAME}=rotated-refresh" in response.headers["set-cookie"]
+
+
+@pytest.mark.asyncio
+async def test_revoke_all_tokens_calls_service_session_revocation(monkeypatch) -> None:
+    """Firestore構成ではRefresh Tokenだけでなくセッション・認証世代も失効させること。"""
+    from types import SimpleNamespace
+
+    from app.schemas.auth import RevokeAllTokensRequest
+
+    monkeypatch.setattr(auth_api.settings, "database_backend", "firestore")
+    service = MagicMock()
+    service.user_repository.find_by_id = AsyncMock(return_value={"id": "review-user"})
+    service.revoke_all_user_tokens = AsyncMock(return_value=2)
+    monkeypatch.setattr(auth_api, "FirestoreAuthService", lambda: service)
+
+    response = await auth_api.revoke_all_tokens(
+        request=RevokeAllTokensRequest(user_id="review-user"),
+        db=None,
+        current_user=SimpleNamespace(id="review-user", role="user"),
+    )
+
+    assert response.revoked_count == 2
+    service.revoke_all_user_tokens.assert_awaited_once_with("review-user")
