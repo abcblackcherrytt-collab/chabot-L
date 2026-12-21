@@ -464,15 +464,6 @@ async def test_manage_link_starts_line_login_when_session_is_missing() -> None:
     assert response.headers["location"].startswith("/api/v1/auth/line?")
     assert "subscription%2Fmanage" in response.headers["location"]
     service.create_portal_session.assert_not_awaited()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(
-            "/api/v1/subscription/manage", follow_redirects=False
-        )
-
-    assert response.status_code == 303
-    assert response.headers["location"].startswith("/api/v1/auth/line?")
-    assert "subscription%2Fmanage" in response.headers["location"]
 
 
 @pytest.mark.asyncio
