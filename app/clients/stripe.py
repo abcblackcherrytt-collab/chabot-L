@@ -509,6 +509,7 @@ class StripeClient(BaseClient):
                 stripe.checkout.Session.list,
                 customer=customer_id,
                 status=status,
+                expand=["data.line_items"],
             )
             return _to_plain(sessions)
         except stripe.error.StripeError as exc:
@@ -546,3 +547,22 @@ class StripeClient(BaseClient):
                 type(exc).__name__,
             )
             raise StripeError("Checkout取得エラー") from exc
+
+    async def expire_checkout_session(
+        self,
+        session_id: str,
+    ) -> Dict[str, Any]:
+        """未決済のCheckoutセッションを失効させる。"""
+        try:
+            session = await asyncio.to_thread(
+                stripe.checkout.Session.expire,
+                session_id,
+            )
+            logger.info("Stripe Checkout session expired: session_id=%s", session_id)
+            return _to_plain(session)
+        except stripe.error.StripeError as exc:
+            logger.error(
+                "Stripe Checkout session expiration failed: error_type=%s",
+                type(exc).__name__,
+            )
+            raise StripeError("Checkout失効エラー") from exc

@@ -91,6 +91,27 @@ class FirestoreCheckoutSessionRepository:
 
         await release_in_transaction(transaction)
 
+    async def invalidate(
+        self,
+        user_id: str,
+        checkout_session_id: str,
+    ) -> None:
+        """指定したOpenセッションの再入口用クレームを削除する。"""
+        document = self.db.collection(self.collection_name).document(user_id)
+        transaction = self.db.transaction()
+
+        @firestore.async_transactional
+        async def invalidate_in_transaction(tx) -> None:
+            snapshot = await document.get(transaction=tx)
+            if not snapshot.exists:
+                return
+            stored = snapshot.to_dict()
+            if stored.get("checkout_session_id") != checkout_session_id:
+                return
+            tx.delete(document)
+
+        await invalidate_in_transaction(transaction)
+
     @staticmethod
     def _as_utc(value: Any) -> Optional[datetime]:
         if isinstance(value, str):

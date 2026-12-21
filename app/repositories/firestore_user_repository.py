@@ -109,32 +109,37 @@ class FirestoreUserRepository(BaseUserRepository):
             作成されたユーザーデータの辞書
         """
         try:
-            # follow・message・LINE Loginが同時に到着しても同じユーザーを再利用する。
-            existing_user = await self.find_by_line_user_id(line_user_id)
-            if existing_user:
-                return existing_user
-
             now = datetime.now(timezone.utc)
             user_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"line:{line_user_id}"))
+            document = self.db.collection('users').document(user_id)
+            transaction = self.db.transaction()
 
-            user_data = {
-                'id': user_id,
-                'line_user_id': line_user_id,
-                'display_name': display_name or f"User_{line_user_id[:8]}",
-                'email': email,
-                'subscription_plan': 'free',
-                'subscription_status': 'active',
-                'is_active': True,
-                'role': 'user',
-                'created_at': now.isoformat(),
-                'updated_at': now.isoformat()
-            }
+            @firestore.async_transactional
+            async def create_in_transaction(tx) -> Dict[str, Any]:
+                snapshot = await document.get(transaction=tx)
+                if snapshot.exists:
+                    existing = snapshot.to_dict() or {}
+                    existing.setdefault('id', user_id)
+                    return existing
 
-            # ユーザードキュメント作成
-            await self.db.collection('users').document(user_id).set(user_data)
+                user_data = {
+                    'id': user_id,
+                    'line_user_id': line_user_id,
+                    'display_name': display_name or f"User_{line_user_id[:8]}",
+                    'email': email,
+                    'subscription_plan': 'free',
+                    'subscription_status': 'active',
+                    'is_active': True,
+                    'role': 'user',
+                    'created_at': now.isoformat(),
+                    'updated_at': now.isoformat()
+                }
+                tx.set(document, user_data)
+                return user_data
 
-            logger.info("Created new LINE user")
-            return user_data
+            # follow・message・LINE Loginが同時に到着しても、Transactionで
+            # 同一ユーザーを作成・読み込みし、保存済みフィールドを上書きしない。
+            return await create_in_transaction(transaction)
 
         except Exception as e:
             logger.error("Error creating user: error_type=%s", type(e).__name__)

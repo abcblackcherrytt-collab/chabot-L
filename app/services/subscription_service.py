@@ -24,6 +24,25 @@ from app.repositories.firestore_checkout_session_repository import (
 logger = logging.getLogger(__name__)
 
 
+def _checkout_session_matches_plan(
+    session: Dict[str, Any],
+    *,
+    plan: str,
+    price_id: str,
+) -> bool:
+    """Open Checkoutセッションが指定プランと一致するかを判定する。"""
+    metadata_plan = (session.get("metadata") or {}).get("plan")
+    if metadata_plan:
+        return metadata_plan == plan
+
+    line_items = session.get("line_items") or {}
+    items = line_items.get("data") or []
+    if items:
+        item_price_id = (items[0].get("price") or {}).get("id")
+        return item_price_id == price_id
+    return False
+
+
 class ExistingSubscriptionError(RuntimeError):
     """管理対象のStripe契約がすでにあるため新規Checkoutを拒否する。"""
 
@@ -112,9 +131,27 @@ class SubscriptionService:
                     for session in checkout_sessions.get("data", [])
                     if session.get("url")
                 ]
-                if open_checkout_sessions:
+                matching_checkout_sessions = [
+                    session
+                    for session in open_checkout_sessions
+                    if _checkout_session_matches_plan(
+                        session,
+                        plan=plan,
+                        price_id=price_id,
+                    )
+                ]
+                if matching_checkout_sessions:
                     logger.info("Reusing an open Stripe Checkout session")
-                    return open_checkout_sessions[0]["url"]
+                    return matching_checkout_sessions[0]["url"]
+
+                for session in open_checkout_sessions:
+                    await self.stripe_client.expire_checkout_session(
+                        session["id"]
+                    )
+                    await self.checkout_repo.invalidate(
+                        user_id,
+                        session["id"],
+                    )
 
             logger.info("Creating checkout session: plan=%s", plan)
 
@@ -134,8 +171,17 @@ class SubscriptionService:
                         for session in checkout_sessions.get("data", [])
                         if session.get("url")
                     ]
-                    if open_sessions:
-                        return open_sessions[0]["url"]
+                    matching_sessions = [
+                        session
+                        for session in open_sessions
+                        if _checkout_session_matches_plan(
+                            session,
+                            plan=plan,
+                            price_id=price_id,
+                        )
+                    ]
+                    if matching_sessions:
+                        return matching_sessions[0]["url"]
                 raise CheckoutInProgressError(
                     "Checkout session is already being prepared"
                 )
@@ -266,7 +312,7 @@ class SubscriptionService:
         portal_urls = get_checkout_urls()
         session = await self.stripe_client.create_portal_session(
             customer_id=customer_id,
-            return_url=portal_urls["cancel_url"],
+            return_url=portal_urls["portal_return_url"],
         )
         portal_url = session.get("url")
         if not portal_url:
@@ -329,6 +375,7 @@ class SubscriptionService:
                             "subscription_plan": effective_plan,
                             "subscription_status": subscription_status or "active",
                             "stripe_subscription_id": subscription_id,
+                            "stripe_subscription_created_at": subscription.get("created"),
                             "current_period_start": subscription.get(
                                 "current_period_start"
                             ),

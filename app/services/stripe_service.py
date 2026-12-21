@@ -74,6 +74,29 @@ class StripeService:
         return current_status != "canceled"
 
     @staticmethod
+    def _should_accept_subscription(
+        user: Dict[str, Any],
+        subscription: Dict[str, Any],
+    ) -> bool:
+        """最新契約として保存してよいSubscriptionかを判定する。"""
+        current_id = user.get("stripe_subscription_id")
+        subscription_id = subscription.get("id")
+        if not current_id or current_id == subscription_id:
+            return True
+
+        if subscription.get("status") not in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES:
+            return (
+                user.get("subscription_status")
+                not in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES
+            )
+
+        current_created = user.get("stripe_subscription_created_at")
+        subscription_created = subscription.get("created")
+        if current_created is None or subscription_created is None:
+            return True
+        return subscription_created >= current_created
+
+    @staticmethod
     def _plan_from_subscription(subscription: Dict[str, Any]) -> Optional[str]:
         """最新契約状態に応じた保存プランを解決する。"""
         price_id = StripeService._subscription_price_id(subscription)
@@ -572,11 +595,10 @@ class StripeService:
             logger.warning("User not found for created subscription customer")
             return False
 
-        if self._is_stale_subscription(user, subscription_id):
+        subscription = await self.client.retrieve_subscription(subscription_id)
+        if not self._should_accept_subscription(user, subscription):
             logger.info("Ignore created event for an old subscription")
             return True
-
-        subscription = await self.client.retrieve_subscription(subscription_id)
 
         plan = self._plan_from_subscription(subscription)
         if plan is None:
@@ -615,11 +637,10 @@ class StripeService:
             logger.warning("User not found for updated subscription customer")
             return False
 
-        if self._is_stale_subscription(user, subscription.get("id", "")):
+        subscription = await self.client.retrieve_subscription(subscription["id"])
+        if not self._should_accept_subscription(user, subscription):
             logger.info("Ignore update for an old subscription")
             return True
-
-        subscription = await self.client.retrieve_subscription(subscription["id"])
 
         plan = self._plan_from_subscription(subscription)
         await self._user_repository().update_subscription_data(
@@ -654,11 +675,10 @@ class StripeService:
             logger.warning("User not found for deleted subscription customer")
             return False
 
-        if self._is_stale_subscription(user, subscription_id):
+        subscription = await self.client.retrieve_subscription(subscription_id)
+        if not self._should_accept_subscription(user, subscription):
             logger.info("Ignore deletion of an old subscription")
             return True
-
-        subscription = await self.client.retrieve_subscription(subscription_id)
 
         await self._user_repository().update_subscription_data(
             user["id"],
@@ -712,6 +732,7 @@ class StripeService:
         updates = {
             "subscription_status": subscription.get("status", "active"),
             "stripe_subscription_id": subscription.get("id"),
+            "stripe_subscription_created_at": subscription.get("created"),
             "current_period_start": StripeService._subscription_periods(subscription)[0],
             "current_period_end": StripeService._subscription_periods(subscription)[1],
             "cancel_at_period_end": bool(

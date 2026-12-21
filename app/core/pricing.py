@@ -226,7 +226,7 @@ def get_checkout_urls() -> Dict[str, str]:
     Checkout用URL設定を取得
 
     Returns:
-        success_urlとcancel_urlの辞書
+        success_url・cancel_url・Portal戻りURLの辞書
     """
     base_url = os.getenv(
         "STRIPE_CHECKOUT_BASE_URL",
@@ -241,5 +241,9 @@ def get_checkout_urls() -> Dict[str, str]:
         "cancel_url": os.getenv(
             "STRIPE_CHECKOUT_CANCEL_URL",
             f"{base_url}/subscription/cancel"
+        ),
+        "portal_return_url": os.getenv(
+            "STRIPE_PORTAL_RETURN_URL",
+            f"{base_url}/api/v1/subscription/portal-return",
         ),
     }

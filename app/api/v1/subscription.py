@@ -496,6 +496,20 @@ async def checkout_cancel() -> HTMLResponse:
         "<p>決済は行われていません。LINEへ戻ってください。</p></body></html>"
     )
 
+
+@router.get("/portal-return", response_class=HTMLResponse)
+async def customer_portal_return() -> HTMLResponse:
+    """Customer Portalから戻ったときの案内を表示する。"""
+    return HTMLResponse(
+        "<!doctype html><html lang='ja'><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>契約管理完了 | Chabot</title><body style='font-family:sans-serif;"
+        "max-width:36rem;margin:4rem auto;padding:1rem'><h1>契約管理を終了しました</h1>"
+        "<p>変更内容はStripeで受け付けられています。反映まで少し時間がかかる場合があります。</p>"
+        "<p><a href='/api/v1/subscription/select'>プラン選択へ戻る</a></p></body></html>",
+        headers={"Cache-Control": "no-store"},
+    )
+
 @router.post("/checkout/create", response_model=CheckoutResponse)
 async def create_checkout_session(
     payload: CheckoutRequest,

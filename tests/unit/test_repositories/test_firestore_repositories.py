@@ -27,6 +27,19 @@ def _snapshot(document_id: str, data: dict, *, exists: bool = True) -> MagicMock
     return snapshot
 
 
+def _async_transaction() -> MagicMock:
+    """Firestore AsyncTransactionの呼び出しに必要な要素だけをモックする。"""
+    transaction = MagicMock()
+    transaction._read_only = False
+    transaction._max_attempts = 1
+    transaction._clean_up = MagicMock()
+    transaction._begin = AsyncMock()
+    transaction._commit = AsyncMock()
+    transaction._rollback = AsyncMock()
+    transaction.set = AsyncMock()
+    return transaction
+
+
 @pytest.mark.asyncio
 async def test_bonus_messages_extend_daily_limit(monkeypatch) -> None:
     """bonus_messagesクーポン分だけ当日上限が伸びること。"""
@@ -44,6 +57,7 @@ async def test_bonus_messages_extend_daily_limit(monkeypatch) -> None:
     client.collection.return_value = collection
     transaction = MagicMock()
     client.transaction.return_value = transaction
+    transaction.set = AsyncMock()
     repository = FirestoreUsageRepository(client=client)
 
     result = await repository.increment_with_limit_check("user-1", "free", 3)
@@ -226,16 +240,19 @@ async def test_user_repository_reactivates_existing_user() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_line_user_uses_stable_id_and_free_plan() -> None:
+async def test_create_line_user_uses_stable_id_and_free_plan(monkeypatch) -> None:
     """最初のトークから作るユーザーが重複しにくいfreeアカウントになること。"""
     document = MagicMock()
+    document.get = AsyncMock(return_value=_snapshot("new-user", {}, exists=False))
     document.set = AsyncMock()
     collection = MagicMock()
     collection.document.return_value = document
     client = MagicMock()
     client.collection.return_value = collection
+    transaction = _async_transaction()
+    client.transaction.return_value = transaction
+    transaction.set = AsyncMock()
     repository = FirestoreUserRepository(client=client)
-    repository.find_by_line_user_id = AsyncMock(return_value=None)
 
     result = await repository.create_line_user(
         line_user_id="U123",
@@ -248,7 +265,8 @@ async def test_create_line_user_uses_stable_id_and_free_plan() -> None:
     assert result["subscription_status"] == "active"
     assert result["is_active"] is True
     collection.document.assert_called_once_with(expected_id)
-    document.set.assert_awaited_once()
+    document.get.assert_awaited_once_with(transaction=transaction)
+    transaction.set.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -260,14 +278,24 @@ async def test_create_line_user_returns_existing_user_without_overwrite() -> Non
         "subscription_plan": "basic",
         "is_active": True,
     }
+    expected_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "line:U123"))
+    document = MagicMock()
+    document.get = AsyncMock(
+        return_value=_snapshot(expected_id, existing)
+    )
+    document.set = AsyncMock()
+    collection = MagicMock()
+    collection.document.return_value = document
     client = MagicMock()
+    client.collection.return_value = collection
+    transaction = _async_transaction()
+    client.transaction.return_value = transaction
     repository = FirestoreUserRepository(client=client)
-    repository.find_by_line_user_id = AsyncMock(return_value=existing)
 
     result = await repository.create_line_user("U123", "既存の友だち")
 
     assert result == existing
-    client.collection.assert_not_called()
+    document.set.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -122,6 +122,7 @@ async def test_open_checkout_session_is_reused(monkeypatch) -> None:
                     "id": "cs_existing",
                     "status": "open",
                     "url": "https://checkout.stripe.com/existing",
+                    "metadata": {"plan": "pro"},
                 }
             ]
         }
@@ -138,6 +139,69 @@ async def test_open_checkout_session_is_reused(monkeypatch) -> None:
 
     assert result == "https://checkout.stripe.com/existing"
     client.create_checkout_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_open_checkout_session_for_another_plan_is_replaced(
+    monkeypatch,
+    checkout_repository,
+) -> None:
+    """途中でプランを選び直した場合は旧Checkoutを失効して作り直すこと。"""
+    repository = MagicMock()
+    repository.find_by_id = AsyncMock(
+        return_value={"id": "user-1", "stripe_customer_id": "cus_existing"}
+    )
+    monkeypatch.setattr(
+        subscription_module, "FirestoreUserRepository", lambda: repository
+    )
+    client = MagicMock()
+    client.list_subscriptions = AsyncMock(return_value={"data": []})
+    client.list_checkout_sessions = AsyncMock(
+        return_value={
+            "data": [
+                {
+                    "id": "cs_basic",
+                    "status": "open",
+                    "url": "https://checkout.stripe.com/basic",
+                    "metadata": {"plan": "basic"},
+                }
+            ]
+        }
+    )
+    client.expire_checkout_session = AsyncMock(
+        return_value={"id": "cs_basic", "status": "expired"}
+    )
+    client.create_checkout_session = AsyncMock(
+        return_value={
+            "id": "cs_pro",
+            "url": "https://checkout.stripe.com/pro",
+        }
+    )
+    checkout_repository.claim = AsyncMock(
+        return_value={"claimed": True, "claim_id": "claim-pro"}
+    )
+    checkout_repository.invalidate = AsyncMock()
+    monkeypatch.setattr(
+        subscription_module,
+        "get_plan_config",
+        lambda plan: {"price_id": f"price_{plan}"},
+    )
+
+    result = await SubscriptionService(stripe_client=client).create_checkout_session(
+        user_id="user-1", plan="pro"
+    )
+
+    assert result == "https://checkout.stripe.com/pro"
+    client.expire_checkout_session.assert_awaited_once_with("cs_basic")
+    checkout_repository.invalidate.assert_awaited_once_with("user-1", "cs_basic")
+    client.create_checkout_session.assert_awaited_once_with(
+        customer_id="cus_existing",
+        price_id="price_pro",
+        success_url="https://your-app.com/subscription/success",
+        cancel_url="https://your-app.com/subscription/cancel",
+        metadata={"user_id": "user-1", "plan": "pro"},
+        idempotency_key="chabot-checkout:user-1:claim-pro",
+    )
 
 
 @pytest.mark.asyncio
@@ -218,5 +282,6 @@ async def test_portal_session_uses_customer_and_return_url(monkeypatch) -> None:
 
     assert result == "https://billing.stripe.com/test"
     client.create_portal_session.assert_awaited_once_with(
-        customer_id="cus_existing", return_url="https://your-app.com/subscription/cancel"
+        customer_id="cus_existing",
+        return_url="https://your-app.com/api/v1/subscription/portal-return",
     )

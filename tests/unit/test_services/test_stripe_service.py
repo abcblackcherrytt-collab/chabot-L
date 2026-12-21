@@ -505,6 +505,14 @@ async def test_old_subscription_deletion_does_not_cancel_new_contract() -> None:
         "subscription_status": "active",
     }
     service, events, users, _ = _webhook_service(user=user)
+    service.client.retrieve_subscription = AsyncMock(
+        return_value={
+            "id": "sub_old",
+            "customer": "cus_test123",
+            "status": "canceled",
+            "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+        }
+    )
     event = {
         "id": "evt_old_deleted",
         "type": "customer.subscription.deleted",
@@ -516,6 +524,41 @@ async def test_old_subscription_deletion_does_not_cancel_new_contract() -> None:
         assert await service.process_webhook_event(event) is True
     users.update_subscription_data.assert_not_awaited()
     events.mark_completed.assert_awaited_once_with("evt_old_deleted")
+
+
+@pytest.mark.asyncio
+async def test_new_subscription_arrives_before_old_deletion() -> None:
+    """旧契約の解約通知より新契約が先でも、新しい有効契約を保存すること。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_old",
+        "subscription_status": "active",
+        "stripe_subscription_created_at": 100,
+    }
+    service, _, users, _ = _webhook_service(user=user)
+    service.client.retrieve_subscription = AsyncMock(
+        return_value={
+            "id": "sub_new",
+            "customer": "cus_test123",
+            "status": "active",
+            "created": 200,
+            "items": {"data": [{"price": {"id": "price_test_pro"}}]},
+        }
+    )
+    event = {
+        "id": "evt_new_created",
+        "type": "customer.subscription.created",
+        "created": 200,
+        "data": {"object": {"id": "sub_new", "customer": "cus_test123"}},
+    }
+
+    with patch("app.core.pricing.get_plan_from_price_id", return_value="pro"):
+        assert await service.process_webhook_event(event) is True
+    updates = users.update_subscription_data.await_args.args[1]
+    assert updates["stripe_subscription_id"] == "sub_new"
+    assert updates["subscription_plan"] == "pro"
 
 
 @pytest.mark.asyncio
