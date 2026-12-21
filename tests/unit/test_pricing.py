@@ -58,3 +58,39 @@ def test_checkout_keeps_using_current_price_only():
         STRIPE_BASIC_LEGACY_PRICE_IDS="price_old_basic",
     )
     assert module.PLANS["basic"]["price_id"] == "price_new_basic"
+
+
+def test_unpaid_stripe_plan_does_not_grant_paid_access():
+    """未払い・未完了のStripe契約は有料権限に使わないこと。"""
+    for stale_status in ("incomplete", "incomplete_expired", "unpaid", "past_due"):
+        assert (
+            pricing.resolve_effective_plan(
+                {
+                    "subscription_plan": "pro",
+                    "subscription_status": stale_status,
+                }
+            )
+            == "free"
+        )
+
+
+def test_service_grant_survives_unpaid_stripe_contract():
+    """サービス付与はStripe未払い時もpro相当として維持すること。"""
+    assert pricing.resolve_effective_plan(
+        {
+            "subscription_plan": "pro",
+            "subscription_status": "unpaid",
+            "plan_override": {"plan": "service", "source": "service_invite"},
+        }
+    ) == "pro"
+
+
+def test_active_stripe_contract_takes_priority_over_service_invite():
+    """有効なStripe契約はservice招待より優先して契約プランを使うこと。"""
+    assert pricing.resolve_effective_plan(
+        {
+            "subscription_plan": "basic",
+            "subscription_status": "active",
+            "plan_override": {"plan": "service", "source": "service_invite"},
+        }
+    ) == "basic"

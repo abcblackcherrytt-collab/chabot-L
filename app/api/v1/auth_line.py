@@ -39,9 +39,12 @@ def _enforce_login_rate_limit(request: Request) -> None:
 def _allowed_return_to(return_to: Optional[str]) -> Optional[str]:
     """ログイン後遷移先として、管理対象の相対URLだけを許可する。"""
     allowed_prefix = f"/api/{settings.api_version}/subscription/checkout/"
+    manage_page = f"/api/{settings.api_version}/subscription/manage"
     invite_complete = f"/api/{settings.api_version}/invite/complete"
     if return_to and (
-        return_to.startswith(allowed_prefix) or return_to == invite_complete
+        return_to.startswith(allowed_prefix)
+        or return_to == manage_page
+        or return_to == invite_complete
     ):
         return return_to
     return None

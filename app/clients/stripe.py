@@ -185,6 +185,7 @@ class StripeClient(BaseClient):
         email: str,
         name: str | None = None,
         metadata: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
     ) -> Dict[str, Any]:
         """
         Stripe顧客を作成します
@@ -209,6 +210,9 @@ class StripeClient(BaseClient):
             if metadata:
                 customer_data["metadata"] = metadata
 
+            if idempotency_key:
+                customer_data["idempotency_key"] = idempotency_key
+
             customer = await asyncio.to_thread(
                 stripe.Customer.create, **customer_data
             )
@@ -221,6 +225,27 @@ class StripeClient(BaseClient):
                 type(exc).__name__,
             )
             raise StripeError("顧客作成エラー") from exc
+
+    async def create_portal_session(
+        self,
+        customer_id: str,
+        return_url: str,
+    ) -> Dict[str, Any]:
+        """Stripe Customer Portalセッションを作成する。"""
+        try:
+            session = await asyncio.to_thread(
+                stripe.billing_portal.Session.create,
+                customer=customer_id,
+                return_url=return_url,
+            )
+            logger.info("Stripe customer portal session created")
+            return _to_plain(session)
+        except stripe.error.StripeError as exc:
+            logger.error(
+                "Stripe customer portal session creation failed: error_type=%s",
+                type(exc).__name__,
+            )
+            raise StripeError("Customer Portal作成エラー") from exc
 
     async def create_subscription(
         self,
@@ -361,13 +386,13 @@ class StripeClient(BaseClient):
 
     async def list_subscriptions(
         self,
-        customer: str,
+        customer_id: str,
     ) -> Dict[str, Any]:
         """
         顧客のサブスクリプション一覧を取得します
 
         Args:
-            customer: 顧客ID
+            customer_id: 顧客ID
 
         Returns:
             サブスクリプションリスト（plain dict）
@@ -377,7 +402,7 @@ class StripeClient(BaseClient):
         """
         try:
             subscriptions = await asyncio.to_thread(
-                stripe.Subscription.list, customer=customer
+                stripe.Subscription.list, customer=customer_id
             )
             return _to_plain(subscriptions)
 
@@ -427,6 +452,7 @@ class StripeClient(BaseClient):
         success_url: str,
         cancel_url: str,
         metadata: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
     ) -> Dict[str, Any]:
         """
         Stripe Checkoutセッションを作成
@@ -456,6 +482,9 @@ class StripeClient(BaseClient):
             if metadata:
                 session_data["metadata"] = metadata
 
+            if idempotency_key:
+                session_data["idempotency_key"] = idempotency_key
+
             session = await asyncio.to_thread(
                 stripe.checkout.Session.create, **session_data
             )
@@ -468,6 +497,26 @@ class StripeClient(BaseClient):
                 type(exc).__name__,
             )
             raise StripeError("Checkout作成エラー") from exc
+
+    async def list_checkout_sessions(
+        self,
+        customer_id: str,
+        status: str = "open",
+    ) -> Dict[str, Any]:
+        """Stripe Checkoutセッション一覧を取得する。"""
+        try:
+            sessions = await asyncio.to_thread(
+                stripe.checkout.Session.list,
+                customer=customer_id,
+                status=status,
+            )
+            return _to_plain(sessions)
+        except stripe.error.StripeError as exc:
+            logger.error(
+                "Stripe Checkout session listing failed: error_type=%s",
+                type(exc).__name__,
+            )
+            raise StripeError("Checkout一覧取得エラー") from exc
 
     async def get_checkout_session(
         self,

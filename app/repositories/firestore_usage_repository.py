@@ -203,20 +203,16 @@ class FirestoreUsageRepository:
                 # インクリメント
                 new_count = current_count + 1
 
-                # 更新データを設定
+                # bonus_messagesなど既存フィールドを消さないためmerge更新する。
                 update_data = {
                     'user_id': user_id,
                     'date': today,
                     'message_count': new_count,
                     'updated_at': datetime.now(JST).isoformat()
                 }
-
-                # 新規作成の場合はcreated_atを追加
                 if not doc.exists:
                     update_data['created_at'] = datetime.now(JST).isoformat()
-
-                # ドキュメントを設定（createまたはupdate）
-                tx.set(doc_ref, update_data)
+                tx.set(doc_ref, update_data, merge=True)
 
                 return {
                     'success': True,

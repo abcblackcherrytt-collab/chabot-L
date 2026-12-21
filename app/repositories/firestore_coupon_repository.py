@@ -161,6 +161,12 @@ class FirestoreCouponRepository:
             if redemption_doc.exists:
                 return {"status": "already_redeemed"}
 
+            usage_ref = self.db.collection(USAGE_DAILY_COLLECTION).document(
+                f"{user_id}_{_today_str(now)}"
+            )
+            usage_doc = await usage_ref.get(transaction=tx)
+            usage_data = usage_doc.to_dict() if usage_doc.exists else {}
+
             kind = coupon.get("kind")
             result = {
                 "status": "granted",
@@ -204,11 +210,6 @@ class FirestoreCouponRepository:
                     },
                 )
             elif kind == COUPON_KIND_BONUS_MESSAGES:
-                usage_ref = self.db.collection(USAGE_DAILY_COLLECTION).document(
-                    f"{user_id}_{_today_str(now)}"
-                )
-                usage_doc = await usage_ref.get(transaction=tx)
-                usage_data = usage_doc.to_dict() if usage_doc.exists else {}
                 bonus = int(usage_data.get("bonus_messages", 0) or 0) + int(
                     coupon.get("bonus_free_messages", 0) or 0
                 )

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.repositories import firestore_usage_repository as usage_module
+from app.core.config import settings
 from app.services import coupon_service as service_module
 from app.services.coupon_service import (
     CouponService,
@@ -51,6 +52,7 @@ class TestCouponRedeem:
     @pytest.fixture
     def coupon_service(self, monkeypatch) -> CouponService:
         """リポジトリをモックしたサービスを返す。"""
+        monkeypatch.setattr(settings, "coupon_enabled", True)
         repository = MagicMock()
         repository.redeem = AsyncMock(
             return_value={
@@ -97,6 +99,7 @@ class TestCouponRedeem:
     async def test_redeem_applies_rate_limit(self, monkeypatch) -> None:
         """1日10回を超える試行を拒否すること。"""
         repository = MagicMock()
+        monkeypatch.setattr(settings, "coupon_enabled", True)
         repository.redeem = AsyncMock()
         usage_repo = MagicMock()
         usage_repo.count_coupon_attempt = AsyncMock(return_value=11)
@@ -112,13 +115,27 @@ class TestCouponRedeem:
         assert result["status"] == "rate_limited"
         repository.redeem.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    async def test_redeem_is_disabled_by_default(self) -> None:
+        """一時停止中はリポジトリにアクセスせず案内を返すこと。"""
+        repository = MagicMock()
+        repository.redeem = AsyncMock()
+        service = CouponService(coupon_repository=repository)
+
+        result = await service.redeem(raw_code=generate_coupon_code(), user_id="u1")
+
+        assert result["status"] == "disabled"
+        assert "クーポンは現在利用できません" in result["message"]
+        repository.redeem.assert_not_awaited()
+
 
 class TestCouponIssue:
     """発行バリデーションのテスト。"""
 
     @pytest.fixture
-    def coupon_service(self) -> CouponService:
+    def coupon_service(self, monkeypatch) -> CouponService:
         """リポジトリをモックしたサービスを返す。"""
+        monkeypatch.setattr(settings, "coupon_enabled", True)
         repository = MagicMock()
         repository.create = AsyncMock(
             return_value={"id": "cpn-1", "kind": "plan_grant"}

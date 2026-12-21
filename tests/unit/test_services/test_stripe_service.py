@@ -4,6 +4,7 @@ Stripeサービスのユニットテスト
 """
 
 import pytest
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.services.stripe_service import StripeService
@@ -19,13 +20,26 @@ def _webhook_service(
     event_repository.claim = AsyncMock(return_value=claim_result)
     event_repository.mark_completed = AsyncMock()
     event_repository.mark_failed = AsyncMock()
+    event_repository.claim_customer_lock = AsyncMock(return_value=True)
+    event_repository.release_customer_lock = AsyncMock()
     user_repository = MagicMock()
     user_repository.find_by_stripe_customer_id = AsyncMock(return_value=user)
     user_repository.update_subscription_data = AsyncMock()
     line_service = MagicMock()
     line_service.send_subscription_notification = AsyncMock()
+    stripe_client = MagicMock()
+    stripe_client.retrieve_subscription = AsyncMock(
+        return_value={
+            "id": "sub_test123",
+            "customer": "cus_test123",
+            "status": "active",
+            "current_period_start": 100,
+            "current_period_end": 200,
+            "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+        }
+    )
     service = StripeService(
-        stripe_client=MagicMock(),
+        stripe_client=stripe_client,
         event_repository=event_repository,
         user_repository=user_repository,
         line_service=line_service,
@@ -161,7 +175,9 @@ class TestStripeService:
         assert result[0]["price_id"] == "price_test123"
         assert result[1]["id"] == "sub_test456"
         assert result[1]["price_id"] is None
-        mock_client.list_subscriptions.assert_called_once_with(customer="cus_test123")
+        mock_client.list_subscriptions.assert_called_once_with(
+            customer_id="cus_test123"
+        )
 
     @pytest.mark.asyncio
     async def test_list_prices_success(self):
@@ -250,6 +266,30 @@ class TestStripeService:
         """支払い失敗を保存してLINE通知すること。"""
         user = {"id": "user-123", "line_user_id": "U_test123"}
         service, events, users, line = _webhook_service(user=user)
+        service.client.retrieve_subscription = AsyncMock(
+            return_value={
+                "id": "sub_test123",
+                "customer": "cus_test123",
+                "status": "canceled",
+                "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+            }
+        )
+        service.client.retrieve_subscription = AsyncMock(
+            return_value={
+                "id": "sub_test123",
+                "customer": "cus_test123",
+                "status": "canceled",
+                "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+            }
+        )
+        service.client.retrieve_subscription = AsyncMock(
+            return_value={
+                "id": "sub_test123",
+                "customer": "cus_test123",
+                "status": "past_due",
+                "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+            }
+        )
         event = {
             "id": "evt_failed",
             "type": "invoice.payment_failed",
@@ -281,6 +321,12 @@ class TestStripeService:
             "current_period_end": 200,
             "items": {"data": [{"price": {"id": "price_test_basic"}}]},
         }
+        service.client.retrieve_subscription = AsyncMock(
+            side_effect=[
+                subscription,
+                {**subscription, "status": "past_due"},
+            ]
+        )
         with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
             created = {
                 "id": "evt_created",
@@ -301,6 +347,7 @@ class TestStripeService:
         second_updates = users.update_subscription_data.await_args_list[1].args[1]
         assert first_updates["subscription_plan"] == "basic"
         assert second_updates["subscription_status"] == "past_due"
+        assert second_updates["subscription_plan"] == "free"
         line.send_subscription_notification.assert_awaited_once()
         assert events.mark_completed.await_count == 2
 
@@ -336,9 +383,17 @@ class TestStripeService:
 
     @pytest.mark.asyncio
     async def test_subscription_deleted_returns_user_to_free(self):
-        """解約イベントでfreeへ戻しサブスクリプションIDを消すこと。"""
+        """解約イベントでfreeへ戻し再契約判定用に契約IDを残すこと。"""
         user = {"id": "user-123", "line_user_id": "U_test123"}
         service, events, users, line = _webhook_service(user=user)
+        service.client.retrieve_subscription = AsyncMock(
+            return_value={
+                "id": "sub_test123",
+                "customer": "cus_test123",
+                "status": "canceled",
+                "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+            }
+        )
         event = {
             "id": "evt_deleted",
             "type": "customer.subscription.deleted",
@@ -352,7 +407,8 @@ class TestStripeService:
         assert await service.process_webhook_event(event) is True
         updates = users.update_subscription_data.await_args.args[1]
         assert updates["subscription_plan"] == "free"
-        assert updates["stripe_subscription_id"] is None
+        assert updates["stripe_subscription_id"] == "sub_test123"
+        assert updates["subscription_status"] == "canceled"
         line.send_subscription_notification.assert_awaited_once()
         events.mark_completed.assert_awaited_once_with("evt_deleted")
 
@@ -370,6 +426,7 @@ class TestStripeService:
         assert await service.process_webhook_event(event) is False
         events.mark_failed.assert_awaited_once_with("evt_retry", "handler_failed")
         events.mark_completed.assert_not_awaited()
+
 
     @pytest.mark.asyncio
     async def test_completed_webhook_is_skipped(self):
@@ -436,3 +493,159 @@ class TestStripeService:
         assert result["service"] == "stripe"
         assert result["stripe_available"] is False
         assert "error" in result
+
+@pytest.mark.asyncio
+async def test_old_subscription_deletion_does_not_cancel_new_contract() -> None:
+    """古い契約の解約イベントで新しい有料契約をfreeへ戻さないこと。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_new",
+        "subscription_status": "active",
+    }
+    service, events, users, _ = _webhook_service(user=user)
+    event = {
+        "id": "evt_old_deleted",
+        "type": "customer.subscription.deleted",
+        "created": 1,
+        "data": {"object": {"id": "sub_old", "customer": "cus_test123"}},
+    }
+
+    with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+        assert await service.process_webhook_event(event) is True
+    users.update_subscription_data.assert_not_awaited()
+    events.mark_completed.assert_awaited_once_with("evt_old_deleted")
+
+
+@pytest.mark.asyncio
+async def test_customer_webhook_lock_serializes_concurrent_events() -> None:
+    """同一顧客のWebhook同時処理を1件だけ実行し、他方を再送させること。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_test123",
+    }
+    event_repository = MagicMock()
+    event_repository.claim = AsyncMock(return_value="claimed")
+    event_repository.claim_customer_lock = AsyncMock(side_effect=[True, False])
+    event_repository.mark_completed = AsyncMock()
+    event_repository.mark_failed = AsyncMock()
+    event_repository.release_customer_lock = AsyncMock()
+    user_repository = MagicMock()
+    user_repository.find_by_stripe_customer_id = AsyncMock(return_value=user)
+    user_repository.update_subscription_data = AsyncMock()
+    stripe_client = MagicMock()
+    stripe_client.retrieve_subscription = AsyncMock(
+        return_value={
+            "id": "sub_test123",
+            "customer": "cus_test123",
+            "status": "active",
+            "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+        }
+    )
+    service = StripeService(
+        stripe_client=stripe_client,
+        event_repository=event_repository,
+        user_repository=user_repository,
+        line_service=MagicMock(send_subscription_notification=AsyncMock()),
+    )
+
+    def make_event(event_id: str, status: str):
+        return {
+            "id": event_id,
+            "type": "customer.subscription.updated",
+            "created": 1,
+            "data": {"object": {
+                "id": "sub_test123",
+                "customer": "cus_test123",
+                "status": status,
+                "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+            }},
+        }
+
+    with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+        results = await asyncio.gather(
+            service.process_webhook_event(make_event("evt_1", "active")),
+            service.process_webhook_event(make_event("evt_2", "past_due")),
+        )
+
+    assert sorted(results) == [False, True]
+    user_repository.update_subscription_data.assert_awaited_once()
+    event_repository.mark_failed.assert_awaited_once_with(
+        "evt_2", "customer_lock_busy"
+    )
+
+
+@pytest.mark.asyncio
+async def test_late_update_after_deletion_uses_latest_canceled_state() -> None:
+    """解約後の古いupdatedイベントで契約を復活させないこと。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_old",
+        "subscription_status": "canceled",
+        "subscription_plan": "free",
+    }
+    service, _, users, _ = _webhook_service(user=user)
+    service.client.retrieve_subscription = AsyncMock(
+        return_value={
+            "id": "sub_old",
+            "customer": "cus_test123",
+            "status": "canceled",
+            "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+        }
+    )
+    event = {
+        "id": "evt_late_update",
+        "type": "customer.subscription.updated",
+        "created": 1,
+        "data": {"object": {
+            "id": "sub_old",
+            "customer": "cus_test123",
+            "status": "active",
+            "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+        }},
+    }
+
+    with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+        assert await service.process_webhook_event(event) is True
+    updates = users.update_subscription_data.await_args.args[1]
+    assert updates["subscription_status"] == "canceled"
+    assert updates["subscription_plan"] == "free"
+
+
+@pytest.mark.asyncio
+async def test_paid_invoice_does_not_activate_incomplete_subscription() -> None:
+    """支払い済み請求書でも最新契約が未完了ならactiveにしないこと。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_test123",
+    }
+    service, _, users, _ = _webhook_service(user=user)
+    service.client.retrieve_subscription = AsyncMock(
+        return_value={
+            "id": "sub_test123",
+            "customer": "cus_test123",
+            "status": "incomplete",
+            "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+        }
+    )
+    event = {
+        "id": "evt_paid_incomplete",
+        "type": "invoice.paid",
+        "created": 1,
+        "data": {"object": {
+            "id": "in_test123",
+            "customer": "cus_test123",
+            "subscription": "sub_test123",
+        }},
+    }
+
+    assert await service.process_webhook_event(event) is True
+    updates = users.update_subscription_data.await_args.args[1]
+    assert updates["subscription_status"] == "incomplete"

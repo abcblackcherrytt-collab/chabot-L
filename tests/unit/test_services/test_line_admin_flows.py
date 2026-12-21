@@ -239,6 +239,7 @@ async def test_coupon_override_keeps_paid_contract(flow_service) -> None:
         "line_user_id": "U_test123",
         "is_active": True,
         "subscription_plan": "pro",
+        "subscription_status": "active",
         "plan_override": {
             "plan": "basic",
             "expires_at": (

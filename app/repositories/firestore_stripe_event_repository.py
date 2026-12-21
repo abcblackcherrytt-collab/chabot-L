@@ -17,7 +17,9 @@ class FirestoreStripeEventRepository:
     """WebhookイベントをCloud Runインスタンス間で一意に処理する。"""
 
     collection_name = "stripe_events"
+    customer_lock_collection_name = "stripe_customer_locks"
     processing_timeout = timedelta(minutes=5)
+    customer_lock_timeout = timedelta(minutes=5)
 
     def __init__(self, client: Optional[firestore.AsyncClient] = None) -> None:
         self.db = client or get_firestore_client_sync()
@@ -72,6 +74,61 @@ class FirestoreStripeEventRepository:
             return "claimed"
 
         return await claim_in_transaction(transaction)
+
+    async def claim_customer_lock(self, customer_id: str, event_id: str) -> bool:
+        """Stripe顧客単位のWebhook処理を直列化する。"""
+        document = (
+            self.db.collection(self.customer_lock_collection_name)
+            .document(customer_id)
+        )
+        transaction = self.db.transaction()
+
+        @firestore.async_transactional
+        async def lock_in_transaction(tx) -> bool:
+            snapshot = await document.get(transaction=tx)
+            now = datetime.now(timezone.utc)
+            if snapshot.exists:
+                stored = snapshot.to_dict()
+                if stored.get("event_id") == event_id:
+                    return True
+                expires_at = stored.get("expires_at")
+                if isinstance(expires_at, str):
+                    try:
+                        expires_at = datetime.fromisoformat(expires_at)
+                    except ValueError:
+                        expires_at = None
+                if expires_at and expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                if expires_at and expires_at > now:
+                    return False
+
+            tx.set(
+                document,
+                {
+                    "customer_id": customer_id,
+                    "event_id": event_id,
+                    "acquired_at": now,
+                    "expires_at": now + self.customer_lock_timeout,
+                },
+            )
+            return True
+
+        return await lock_in_transaction(transaction)
+
+    async def release_customer_lock(self, event_id: str) -> None:
+        """自分が保有するStripe顧客ロックだけを解放する。"""
+        collection = self.db.collection(self.customer_lock_collection_name)
+        transaction = self.db.transaction()
+
+        @firestore.async_transactional
+        async def release_in_transaction(tx) -> None:
+            docs = await collection.where("event_id", "==", event_id).limit(1).get(
+                transaction=tx
+            )
+            for doc in docs:
+                tx.delete(doc.reference)
+
+        await release_in_transaction(transaction)
 
     async def mark_completed(self, event_id: str) -> None:
         """正常処理したイベントを完了状態にする。"""

@@ -39,6 +39,12 @@ async def test_checkout_does_not_send_line_user_id_to_stripe(monkeypatch) -> Non
     service = SubscriptionService.__new__(SubscriptionService)
     service.stripe_client = stripe_client
     service.user_repo = user_repository
+    service.checkout_repo = MagicMock()
+    service.checkout_repo.claim = AsyncMock(
+        return_value={"claimed": True, "claim_id": "claim-test"}
+    )
+    service.checkout_repo.record = AsyncMock()
+    service.checkout_repo.release = AsyncMock()
 
     await service.create_checkout_session("internal-user", "basic")
 

@@ -11,6 +11,8 @@ import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from app.core.config import settings
+
 from app.repositories.firestore_coupon_repository import (
     COUPON_KIND_BONUS_MESSAGES,
     COUPON_KIND_PLAN_GRANT,
@@ -81,6 +83,8 @@ class CouponService:
         note: Optional[str] = None,
     ) -> Dict[str, Any]:
         """クーポンを発行し、平文コードを1回だけ返す。"""
+        if not settings.coupon_enabled:
+            raise ValueError("coupon_disabled")
         if kind == COUPON_KIND_PLAN_GRANT:
             if plan not in ("basic", "pro"):
                 raise ValueError("invalid_plan")
@@ -112,6 +116,11 @@ class CouponService:
 
     async def redeem(self, *, raw_code: str, user_id: str) -> Dict[str, Any]:
         """Bot側の引き換えを処理し、LINE返信用の結果を返す。"""
+        if not settings.coupon_enabled:
+            return {
+                "status": "disabled",
+                "message": "クーポンは現在利用できません。",
+            }
         from app.repositories.firestore_usage_repository import FirestoreUsageRepository
 
         usage_repo = FirestoreUsageRepository()

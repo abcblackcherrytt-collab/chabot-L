@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from app.clients.stripe import StripeClient, StripeError
 from app.core.config import settings
+from app.core.pricing import ACTIVE_STRIPE_SUBSCRIPTION_STATUSES
 from app.repositories.firestore_stripe_event_repository import (
     FirestoreStripeEventRepository,
 )
@@ -61,6 +62,35 @@ class StripeService:
         if self.line_service is None:
             self.line_service = LineService()
         return self.line_service
+
+    @staticmethod
+    def _is_stale_subscription(user: Dict[str, Any], subscription_id: str) -> bool:
+        """現在の契約と競合する古いSubscriptionイベントかを判定する。"""
+        current_id = user.get("stripe_subscription_id")
+        current_status = user.get("subscription_status")
+        if not current_id or current_id == subscription_id:
+            return False
+        # 解約済みの旧契約IDは、再契約の新しいイベントを受け付けるため除外する。
+        return current_status != "canceled"
+
+    @staticmethod
+    def _plan_from_subscription(subscription: Dict[str, Any]) -> Optional[str]:
+        """最新契約状態に応じた保存プランを解決する。"""
+        price_id = StripeService._subscription_price_id(subscription)
+        if not price_id:
+            return None
+        from app.core.pricing import get_plan_from_price_id
+
+        plan = get_plan_from_price_id(price_id)
+        if subscription.get("status") not in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES:
+            return "free"
+        return plan
+
+    @staticmethod
+    def _event_customer_id(event: Dict[str, Any]) -> Optional[str]:
+        """イベントから顧客単位ロックのキーを取り出す。"""
+        customer_id = event.get("data", {}).get("object", {}).get("customer")
+        return customer_id if isinstance(customer_id, str) and customer_id else None
 
     async def create_customer(
         self,
@@ -253,7 +283,9 @@ class StripeService:
         """
         try:
             # 顧客のサブスクリプションを取得
-            subscriptions = await self.client.list_subscriptions(customer=customer_id)
+            subscriptions = await self.client.list_subscriptions(
+                customer_id=customer_id
+            )
 
             return [
                 {
@@ -356,6 +388,17 @@ class StripeService:
             return False
 
         logger.info("Processing Stripe webhook event: event_type=%s", event_type)
+        customer_id = self._event_customer_id(event)
+        lock_claimed = False
+        if customer_id:
+            lock_claimed = await event_repository.claim_customer_lock(
+                customer_id, event_id
+            )
+            if not lock_claimed:
+                logger.warning("Stripe customer webhook lock is busy")
+                await event_repository.mark_failed(event_id, "customer_lock_busy")
+                return False
+
         try:
             handlers = {
                 "invoice.paid": self._handle_invoice_paid,
@@ -388,6 +431,15 @@ class StripeService:
                 f"processing_error:{type(exc).__name__}",
             )
             return False
+        finally:
+            if lock_claimed:
+                try:
+                    await event_repository.release_customer_lock(event_id)
+                except Exception as exc:
+                    logger.warning(
+                        "Stripe customer lock release failed: error_type=%s",
+                        type(exc).__name__,
+                    )
 
     async def _handle_invoice_paid(
         self,
@@ -414,13 +466,16 @@ class StripeService:
             logger.warning("User not found for paid invoice customer")
             return False
 
+        if subscription_id and self._is_stale_subscription(user, subscription_id):
+            logger.info("Ignore paid invoice for an old subscription")
+            return True
+
+        subscription = await self.client.retrieve_subscription(subscription_id)
+
         await self._user_repository().update_subscription_data(
             user["id"],
             {
-                "subscription_status": "active",
-                "stripe_subscription_id": subscription_id,
-                "current_period_start": invoice.get("period_start"),
-                "current_period_end": invoice.get("period_end"),
+                **self._subscription_updates(subscription, plan=None),
                 "last_invoice_id": invoice.get("id"),
                 "last_invoice_status": "paid",
                 "last_payment_at": event.get("created"),
@@ -458,10 +513,25 @@ class StripeService:
             logger.warning("User not found for failed invoice customer")
             return False
 
+        if self._is_stale_subscription(user, subscription_id):
+            logger.info("Ignore failed invoice for an old subscription")
+            return True
+
+        subscription = (
+            await self.client.retrieve_subscription(subscription_id)
+            if subscription_id
+            else None
+        )
+        status_updates = (
+            self._subscription_updates(subscription, plan=None)
+            if subscription
+            else {"subscription_status": "past_due"}
+        )
+
         await self._user_repository().update_subscription_data(
             user["id"],
             {
-                "subscription_status": "past_due",
+                **status_updates,
                 "stripe_subscription_id": subscription_id,
                 "last_invoice_id": invoice.get("id"),
                 "last_invoice_status": "payment_failed",
@@ -502,21 +572,25 @@ class StripeService:
             logger.warning("User not found for created subscription customer")
             return False
 
-        price_id = self._subscription_price_id(subscription)
-        if not price_id:
-            return False
-        from app.core.pricing import get_plan_from_price_id
+        if self._is_stale_subscription(user, subscription_id):
+            logger.info("Ignore created event for an old subscription")
+            return True
 
-        plan = get_plan_from_price_id(price_id)
+        subscription = await self.client.retrieve_subscription(subscription_id)
+
+        plan = self._plan_from_subscription(subscription)
+        if plan is None:
+            return False
         await self._user_repository().update_subscription_data(
             user["id"],
             self._subscription_updates(subscription, plan=plan),
         )
-        await self._line_service().send_subscription_notification(
-            user["line_user_id"],
-            "🎉 有料プランへのご登録が完了しました！\n\n"
-            f"プラン: {plan.upper()}",
-        )
+        if subscription.get("status") in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES:
+            await self._line_service().send_subscription_notification(
+                user["line_user_id"],
+                "🎉 有料プランへのご登録が完了しました！\n\n"
+                f"プラン: {plan.upper()}",
+            )
         return True
 
     async def _handle_subscription_updated(
@@ -541,12 +615,13 @@ class StripeService:
             logger.warning("User not found for updated subscription customer")
             return False
 
-        plan = None
-        price_id = self._subscription_price_id(subscription)
-        if price_id:
-            from app.core.pricing import get_plan_from_price_id
+        if self._is_stale_subscription(user, subscription.get("id", "")):
+            logger.info("Ignore update for an old subscription")
+            return True
 
-            plan = get_plan_from_price_id(price_id)
+        subscription = await self.client.retrieve_subscription(subscription["id"])
+
+        plan = self._plan_from_subscription(subscription)
         await self._user_repository().update_subscription_data(
             user["id"],
             self._subscription_updates(subscription, plan=plan),
@@ -579,16 +654,15 @@ class StripeService:
             logger.warning("User not found for deleted subscription customer")
             return False
 
+        if self._is_stale_subscription(user, subscription_id):
+            logger.info("Ignore deletion of an old subscription")
+            return True
+
+        subscription = await self.client.retrieve_subscription(subscription_id)
+
         await self._user_repository().update_subscription_data(
             user["id"],
-            {
-                "subscription_plan": "free",
-                "subscription_status": "active",
-                "stripe_subscription_id": None,
-                "current_period_start": None,
-                "current_period_end": None,
-                "cancel_at_period_end": False,
-            },
+            self._subscription_updates(subscription, plan="free"),
         )
         await self._line_service().send_subscription_notification(
             user["line_user_id"],

@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from app.api.v1 import subscription as subscription_api
 from app.clients.stripe import StripeError
 from app.core.auth_cookies import REFRESH_TOKEN_COOKIE_NAME
+from app.services.subscription_service import ExistingSubscriptionError
 from app.server import app
 
 
@@ -349,7 +350,12 @@ async def test_plan_selection_page_disables_registered_basic_plan(
     """basic登録済みユーザーには現在プランを表示し、同一プランを選択不可にすること。"""
     _plan_selection_auth_mocks(
         monkeypatch,
-        {"id": "real-user-id", "subscription_plan": "basic", "is_active": True},
+        {
+            "id": "real-user-id",
+            "subscription_plan": "basic",
+            "subscription_status": "active",
+            "is_active": True,
+        },
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -365,7 +371,7 @@ async def test_plan_selection_page_disables_registered_basic_plan(
     assert "ご利用中のプラン" in response.text
     assert "aria-disabled='true'" in response.text
     assert "href='/api/v1/subscription/checkout/basic'" not in response.text
-    assert "href='/api/v1/subscription/checkout/pro'" in response.text
+    assert "href='/api/v1/subscription/manage'" in response.text
     assert f"{REFRESH_TOKEN_COOKIE_NAME}=new-refresh" in response.headers["set-cookie"]
 
 
@@ -376,7 +382,12 @@ async def test_plan_selection_page_disables_registered_pro_plan(
     """pro登録済みユーザーはproを選択不可にし、basicへの変更導線を残すこと。"""
     _plan_selection_auth_mocks(
         monkeypatch,
-        {"id": "real-user-id", "subscription_plan": "pro", "is_active": True},
+        {
+            "id": "real-user-id",
+            "subscription_plan": "pro",
+            "subscription_status": "active",
+            "is_active": True,
+        },
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -390,7 +401,7 @@ async def test_plan_selection_page_disables_registered_pro_plan(
     assert response.status_code == 200
     assert "現在のプラン：<strong>プロプラン</strong>" in response.text
     assert "href='/api/v1/subscription/checkout/pro'" not in response.text
-    assert "href='/api/v1/subscription/checkout/basic'" in response.text
+    assert "href='/api/v1/subscription/manage'" in response.text
 
 
 @pytest.mark.asyncio
@@ -420,3 +431,109 @@ async def test_plan_selection_page_treats_service_override_as_pro(
     assert "現在のプラン：<strong>プロプラン</strong>" in response.text
     assert "href='/api/v1/subscription/checkout/pro'" not in response.text
     assert "href='/api/v1/subscription/checkout/basic'" in response.text
+
+
+def _manage_auth_mocks(monkeypatch) -> None:
+    """契約管理導線の認証をモックする。"""
+    auth_service = MagicMock()
+    auth_service.authenticate_refresh = AsyncMock(
+        return_value={"access_token": "new-access", "refresh_token": "new-refresh"}
+    )
+    monkeypatch.setattr(subscription_api, "FirestoreAuthService", lambda: auth_service)
+    monkeypatch.setattr(
+        subscription_api, "decode_token", lambda token: {"sub": "real-user-id"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_manage_link_starts_line_login_when_session_is_missing() -> None:
+    """契約管理もログイン後に元の管理ページへ戻ること。"""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get(
+            "/api/v1/subscription/manage", follow_redirects=False
+        )
+
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/api/v1/auth/line?")
+    assert "subscription%2Fmanage" in response.headers["location"]
+
+
+@pytest.mark.asyncio
+async def test_manage_link_shows_page_without_current_contract(
+    monkeypatch,
+) -> None:
+    """契約なし・サービス付与のみのユーザーはPortal前の案内を表示すること。"""
+    _manage_auth_mocks(monkeypatch)
+    service = MagicMock()
+    service.create_portal_session = AsyncMock(side_effect=ValueError("no contract"))
+    app.dependency_overrides[subscription_api.get_subscription_service] = lambda: service
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            client.cookies.set(
+                REFRESH_TOKEN_COOKIE_NAME, "saved-refresh", path="/api/v1"
+            )
+            response = await client.get("/api/v1/subscription/manage")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert "現在管理中の契約はありません" in response.text
+    assert "サービス提供による利用権限" in response.text
+
+
+@pytest.mark.asyncio
+async def test_manage_link_redirects_to_stripe_customer_portal(
+    monkeypatch,
+) -> None:
+    """認証済み既存契約者は本人用Customer Portalへ遷移すること。"""
+    _manage_auth_mocks(monkeypatch)
+    service = MagicMock()
+    service.create_portal_session = AsyncMock(
+        return_value="https://billing.stripe.com/session/test"
+    )
+    app.dependency_overrides[subscription_api.get_subscription_service] = lambda: service
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            client.cookies.set(
+                REFRESH_TOKEN_COOKIE_NAME, "saved-refresh", path="/api/v1"
+            )
+            response = await client.get(
+                "/api/v1/subscription/manage", follow_redirects=False
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("https://billing.stripe.com/")
+    service.create_portal_session.assert_awaited_once_with("real-user-id")
+
+
+@pytest.mark.asyncio
+async def test_checkout_redirects_existing_subscriber_to_manage(monkeypatch) -> None:
+    """既存契約者がCheckout URLを開いた場合は新規決済せず管理へ戻すこと。"""
+    monkeypatch.setattr(
+        subscription_api, "get_plan_config", lambda plan: {"price_id": "price_later"}
+    )
+    _manage_auth_mocks(monkeypatch)
+    service = MagicMock()
+    service.create_checkout_session = AsyncMock(
+        side_effect=ExistingSubscriptionError("existing subscription")
+    )
+    app.dependency_overrides[subscription_api.get_subscription_service] = lambda: service
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            client.cookies.set(
+                REFRESH_TOKEN_COOKIE_NAME, "saved-refresh", path="/api/v1"
+            )
+            response = await client.get(
+                "/api/v1/subscription/checkout/pro", follow_redirects=False
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/api/v1/subscription/manage"

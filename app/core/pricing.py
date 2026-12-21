@@ -19,6 +19,19 @@ DAILY_MESSAGE_LIMITS: Dict[str, int] = {
 }
 
 
+# Stripe契約から有料権限を与えてよい状態。支払い未完了・未払い・停止中は
+# Firestoreにプラン名が残っていても利用権限に使わない（fail closed）。
+ACTIVE_STRIPE_SUBSCRIPTION_STATUSES = {"active", "trialing"}
+
+
+def is_stripe_plan_usable(user: Dict[str, Any]) -> bool:
+    """Firestore保存値からStripe契約による有料利用可否を判定する。"""
+    plan = user.get("subscription_plan")
+    if plan not in ("basic", "pro"):
+        return False
+    return user.get("subscription_status") in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES
+
+
 def _parse_price_ids(raw: Optional[str]) -> List[str]:
     """カンマ区切りのPrice ID環境変数をパースする。
 
@@ -126,10 +139,9 @@ def resolve_effective_plan(user: Dict[str, Any]) -> str:
     """ユーザー文書から実効プランを解決する。
 
     優先度は 管理者指定のplan_override（source=admin）>
-    Stripe契約（subscription_plan の basic/pro）> free。
-    coupon / service_invite 由来のoverrideは従来どおり契約プランがfreeのときのみ
-    適用し、有料契約を自動的にdowngradeしない。
-    serviceはpro相当（同一コーパス・日次上限）として解決する。
+    有効なStripe契約（subscription_plan の basic/pro）> free。
+    coupon / service_invite 由来のoverrideはStripe契約が利用できないときのみ
+    適用する。serviceはpro相当（同一コーパス・日次上限）として解決する。
 
     Args:
         user: ユーザードキュメントの辞書
@@ -138,6 +150,8 @@ def resolve_effective_plan(user: Dict[str, Any]) -> str:
         実効プラン名（free, basic, pro）
     """
     plan = user.get("subscription_plan") or "free"
+    if not is_stripe_plan_usable(user):
+        plan = "free"
     override = user.get("plan_override")
     if not isinstance(override, dict):
         return plan

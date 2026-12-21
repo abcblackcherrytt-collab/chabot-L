@@ -21,6 +21,7 @@ from app.core.config import settings
 from app.core.pricing import (
     PLANS,
     get_plan_config,
+    is_stripe_plan_usable,
     resolve_effective_plan,
     validate_plan_availability,
 )
@@ -28,7 +29,11 @@ from app.core.security import decode_token
 from app.clients.stripe import StripeError
 from app.repositories.firestore_user_repository import FirestoreUserRepository
 from app.services.firestore_auth_service import FirestoreAuthService
-from app.services.subscription_service import SubscriptionService
+from app.services.subscription_service import (
+    CheckoutInProgressError,
+    ExistingSubscriptionError,
+    SubscriptionService,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +115,12 @@ PLAN_SELECTION_CARDS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def _plan_selection_card(plan: str, *, is_current: bool) -> str:
+def _plan_selection_card(
+    plan: str,
+    *,
+    is_current: bool,
+    has_paid_contract: bool = False,
+) -> str:
     """プラン選択画面のカードHTMLを組み立てる。
 
     現在登録中のプランはリンクを持たない選択不可カードとして描画する。
@@ -130,8 +140,13 @@ def _plan_selection_card(plan: str, *, is_current: bool) -> str:
             f"    </div>"
         )
     promo_badge = f"      {card['promo_badge']}\n" if card["promo_badge"] else ""
+    href = (
+        "/api/v1/subscription/manage"
+        if has_paid_contract
+        else f"/api/v1/subscription/checkout/{plan}"
+    )
     return (
-        f"    <a class='plan{extra_class}' href='/api/v1/subscription/checkout/{plan}'>\n"
+        f"    <a class='plan{extra_class}' href='{href}'>\n"
         f"{promo_badge}"
         f"      <div class='plan-head'><h2>{card['title']}</h2>"
         "<span class='arrow' aria-hidden='true'>→</span></div>\n"
@@ -151,13 +166,25 @@ def _current_plan_banner(current_plan: str) -> str:
     )
 
 
-def _render_plan_selection_page(current_plan: str | None) -> str:
+def _render_plan_selection_page(
+    current_plan: str | None,
+    *,
+    has_paid_contract: bool = False,
+) -> str:
     """現在プランの有無に応じてプラン選択画面のHTMLを組み立てる。"""
     banner = _current_plan_banner(current_plan) if current_plan else ""
     return PLAN_SELECTION_TEMPLATE.format(
         current_plan_banner=banner,
-        basic_card=_plan_selection_card("basic", is_current=current_plan == "basic"),
-        pro_card=_plan_selection_card("pro", is_current=current_plan == "pro"),
+        basic_card=_plan_selection_card(
+            "basic",
+            is_current=current_plan == "basic",
+            has_paid_contract=has_paid_contract,
+        ),
+        pro_card=_plan_selection_card(
+            "pro",
+            is_current=current_plan == "pro",
+            has_paid_contract=has_paid_contract,
+        ),
     )
 
 
@@ -209,6 +236,13 @@ def _checkout_login_url(plan: str) -> str:
     return f"/api/{settings.api_version}/auth/line?{query}"
 
 
+def _manage_login_url() -> str:
+    """契約管理へ戻るLINE Login URLを返す。"""
+    return_to = f"/api/{settings.api_version}/subscription/manage"
+    query = urllib.parse.urlencode({"return_to": return_to})
+    return f"/api/{settings.api_version}/auth/line?{query}"
+
+
 async def _authenticated_user(request: Request) -> tuple[str, str]:
     """Refresh Cookieをローテーションし、認証ユーザーIDと新Tokenを返す。"""
     refresh_token = request.cookies.get(REFRESH_TOKEN_COOKIE_NAME)
@@ -240,6 +274,17 @@ def _validate_checkout_url(checkout_url: str) -> None:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Invalid checkout destination",
+        )
+
+
+def _validate_portal_url(portal_url: str) -> None:
+    """Stripe公式Customer Portalホスト以外への遷移を拒否する。"""
+    parsed = urllib.parse.urlparse(portal_url)
+    if parsed.scheme != "https" or parsed.hostname != "billing.stripe.com":
+        logger.error("Rejected unexpected Customer Portal URL host")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Invalid billing portal destination",
         )
 
 
@@ -290,21 +335,87 @@ async def redirect_to_checkout(
             user_id=user_id,
             plan=plan,
         )
+    except ExistingSubscriptionError:
+        logger.info("Redirecting existing subscriber to Customer Portal")
+        response = RedirectResponse(url="/api/v1/subscription/manage", status_code=303)
+        set_refresh_token_cookie(response, tokens["refresh_token"])
+        return response
+    except CheckoutInProgressError:
+        response = HTMLResponse(
+            content="決済手続きを準備しています。しばらくしてからもう一度お試しください。",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers={"Cache-Control": "no-store"},
+        )
+        set_refresh_token_cookie(response, tokens["refresh_token"])
+        return response
     except (ValueError, StripeError) as exc:
         logger.warning(
             "Checkout could not start for plan=%s: error_type=%s",
             plan,
             type(exc).__name__,
         )
-        return HTMLResponse(
+        response = HTMLResponse(
             content="決済ページを準備中です。しばらくしてからもう一度お試しください。",
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             headers={"Cache-Control": "no-store"},
         )
+        set_refresh_token_cookie(response, tokens["refresh_token"])
+        return response
 
     _validate_checkout_url(checkout_url)
 
     response = RedirectResponse(url=checkout_url, status_code=303)
+    set_refresh_token_cookie(response, tokens["refresh_token"])
+    return response
+
+
+@router.get("/manage", response_model=None)
+async def manage_subscription(
+    request: Request,
+    subscription_service: Annotated[SubscriptionService, Depends(get_subscription_service)],
+) -> RedirectResponse | HTMLResponse:
+    """リッチメニューから本人用Stripe Customer Portalへ遷移する。"""
+    refresh_token = request.cookies.get(REFRESH_TOKEN_COOKIE_NAME)
+    if not refresh_token:
+        return RedirectResponse(url=_manage_login_url(), status_code=303)
+
+    tokens = await FirestoreAuthService().authenticate_refresh(refresh_token)
+    if not tokens:
+        return RedirectResponse(url=_manage_login_url(), status_code=303)
+    access_payload = decode_token(tokens["access_token"])
+    user_id = access_payload.get("sub") if access_payload else None
+    if not user_id:
+        return RedirectResponse(url=_manage_login_url(), status_code=303)
+
+    try:
+        portal_url = await subscription_service.create_portal_session(user_id)
+    except ValueError:
+        response = HTMLResponse(
+            content=(
+                "<!doctype html><html lang='ja'><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>契約管理 | Chabot</title>"
+                "<body style='font-family:sans-serif;max-width:36rem;margin:4rem auto;"
+                "padding:1rem'><h1>現在管理中の契約はありません</h1>"
+                "<p>サービス提供による利用権限の場合は請求情報の管理は不要です。</p>"
+                "<p><a href='/api/v1/subscription/select'>プランを選ぶ</a></p></body></html>"
+            ),
+            status_code=status.HTTP_200_OK,
+            headers={"Cache-Control": "no-store"},
+        )
+        set_refresh_token_cookie(response, tokens["refresh_token"])
+        return response
+    except StripeError:
+        response = HTMLResponse(
+            content="契約管理ページを準備中です。しばらくしてからもう一度お試しください。",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers={"Cache-Control": "no-store"},
+        )
+        set_refresh_token_cookie(response, tokens["refresh_token"])
+        return response
+
+    _validate_portal_url(portal_url)
+    response = RedirectResponse(url=portal_url, status_code=303)
     set_refresh_token_cookie(response, tokens["refresh_token"])
     return response
 
@@ -319,6 +430,7 @@ async def select_plan(request: Request) -> HTMLResponse:
     """
     current_plan: str | None = None
     rotated_refresh_token: str | None = None
+    user: Dict[str, Any] | None = None
     refresh_token = request.cookies.get(REFRESH_TOKEN_COOKIE_NAME)
     if refresh_token:
         try:
@@ -340,7 +452,10 @@ async def select_plan(request: Request) -> HTMLResponse:
             current_plan = None
 
     response = HTMLResponse(
-        content=_render_plan_selection_page(current_plan),
+        content=_render_plan_selection_page(
+            current_plan,
+            has_paid_contract=is_stripe_plan_usable(user) if user else False,
+        ),
         headers={"Cache-Control": "no-store"},
     )
     if rotated_refresh_token:
@@ -436,6 +551,17 @@ async def create_checkout_session(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid checkout request",
+        )
+    except ExistingSubscriptionError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An active subscription already exists",
+            headers={"Location": "/api/v1/subscription/manage"},
+        )
+    except CheckoutInProgressError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A checkout session is already being prepared",
         )
     except Exception as exc:
         logger.error(

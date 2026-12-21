@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     admin_session_ttl_seconds: int = 3600
     # 無料登録URLの既定有効期間（時間）。
     admin_invite_default_ttl_hours: int = 72
+    # クーポン発行・引き換えの一時停止フラグ。Falseの間は新規発行・引き換えを
+    # サーバー側で拒否する。付与済みのplan_overrideには影響しない。
+    coupon_enabled: bool = False
 
     # サーバー設定
     host: str = "0.0.0.0"

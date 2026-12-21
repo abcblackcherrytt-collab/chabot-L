@@ -6,12 +6,19 @@ Stripeクライアントのユニットテスト
 import pytest
 from unittest.mock import MagicMock, patch
 import stripe
+import inspect
 
 from app.clients.stripe import StripeClient, StripeError
 
 
 class TestStripeClient:
     """Stripeクライアントのテストクラス"""
+
+    def test_list_subscriptions_uses_customer_id_keyword(self):
+        """サービス層とStripeクライアントの引数契約を一致させること。"""
+        inspect.signature(StripeClient.list_subscriptions).bind(
+            object(), customer_id="cus_test123"
+        )
 
     def test_verify_webhook_signature_success(self):
         """

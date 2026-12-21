@@ -10,10 +10,26 @@ from typing import Any, Dict, Optional
 
 from app.clients.stripe import StripeClient, StripeError
 from app.core.config import settings
-from app.core.pricing import get_plan_config, get_plan_from_price_id, get_checkout_urls
+from app.core.pricing import (
+    ACTIVE_STRIPE_SUBSCRIPTION_STATUSES,
+    get_checkout_urls,
+    get_plan_config,
+    get_plan_from_price_id,
+)
 from app.repositories.firestore_user_repository import FirestoreUserRepository
+from app.repositories.firestore_checkout_session_repository import (
+    FirestoreCheckoutSessionRepository,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class ExistingSubscriptionError(RuntimeError):
+    """管理対象のStripe契約がすでにあるため新規Checkoutを拒否する。"""
+
+
+class CheckoutInProgressError(RuntimeError):
+    """同時申し込みまたは決済前セッションがすでに存在する場合。"""
 
 
 class SubscriptionService:
@@ -35,6 +51,7 @@ class SubscriptionService:
         """
         self.stripe_client = stripe_client or StripeClient()
         self.user_repo = FirestoreUserRepository()
+        self.checkout_repo = FirestoreCheckoutSessionRepository()
         logger.info("Subscription service initialized")
 
     async def create_checkout_session(
@@ -69,32 +86,99 @@ class SubscriptionService:
             if not user:
                 raise ValueError(f"User not found: {user_id}")
 
+            if user.get("stripe_customer_id"):
+                subscriptions = await self.stripe_client.list_subscriptions(
+                    customer_id=user["stripe_customer_id"]
+                )
+                current_subscriptions = [
+                    subscription
+                    for subscription in subscriptions.get("data", [])
+                    if subscription.get("status") != "canceled"
+                ]
+                if current_subscriptions:
+                    logger.info(
+                        "Rejected duplicate checkout: subscription_status=%s",
+                        current_subscriptions[0].get("status"),
+                    )
+                    raise ExistingSubscriptionError(
+                        "Use Stripe Customer Portal to manage the current subscription"
+                    )
+
+                checkout_sessions = await self.stripe_client.list_checkout_sessions(
+                    customer_id=user["stripe_customer_id"], status="open"
+                )
+                open_checkout_sessions = [
+                    session
+                    for session in checkout_sessions.get("data", [])
+                    if session.get("url")
+                ]
+                if open_checkout_sessions:
+                    logger.info("Reusing an open Stripe Checkout session")
+                    return open_checkout_sessions[0]["url"]
+
             logger.info("Creating checkout session: plan=%s", plan)
 
-            # Stripe顧客IDの取得または作成
-            stripe_customer_id = await self._get_or_create_stripe_customer(user)
-
-            # FirestoreにStripe顧客IDを紐付け（まだの場合）
-            if not user.get("stripe_customer_id"):
-                await self.user_repo.update_stripe_customer_id(
-                    user_id, stripe_customer_id
+            checkout_claim = await self.checkout_repo.claim(user_id)
+            if not checkout_claim.get("claimed"):
+                existing_url = checkout_claim.get("checkout_url")
+                if existing_url:
+                    return existing_url
+                if user.get("stripe_customer_id"):
+                    checkout_sessions = (
+                        await self.stripe_client.list_checkout_sessions(
+                            customer_id=user["stripe_customer_id"], status="open"
+                        )
+                    )
+                    open_sessions = [
+                        session
+                        for session in checkout_sessions.get("data", [])
+                        if session.get("url")
+                    ]
+                    if open_sessions:
+                        return open_sessions[0]["url"]
+                raise CheckoutInProgressError(
+                    "Checkout session is already being prepared"
                 )
-                logger.info("Linked Stripe customer to user")
 
-            # Checkout URLの取得
-            checkout_urls = get_checkout_urls()
+            claim_id = checkout_claim["claim_id"]
+            try:
+                # Stripe顧客IDの取得または作成
+                stripe_customer_id = await self._get_or_create_stripe_customer(
+                    user,
+                    idempotency_key=f"chabot-customer:{user_id}:{claim_id}",
+                )
 
-            # Stripe Checkoutセッション作成
-            checkout_session = await self.stripe_client.create_checkout_session(
-                customer_id=stripe_customer_id,
-                price_id=price_id,
-                success_url=checkout_urls["success_url"],
-                cancel_url=checkout_urls["cancel_url"],
-                metadata={
-                    "user_id": user_id,
-                    "plan": plan,
-                },
-            )
+                # FirestoreにStripe顧客IDを紐付け（まだの場合）
+                if not user.get("stripe_customer_id"):
+                    await self.user_repo.update_stripe_customer_id(
+                        user_id, stripe_customer_id
+                    )
+                    logger.info("Linked Stripe customer to user")
+
+                checkout_urls = get_checkout_urls()
+                idempotency_key = f"chabot-checkout:{user_id}:{claim_id}"
+
+                # Stripe Checkoutセッション作成
+                checkout_session = await self.stripe_client.create_checkout_session(
+                    customer_id=stripe_customer_id,
+                    price_id=price_id,
+                    success_url=checkout_urls["success_url"],
+                    cancel_url=checkout_urls["cancel_url"],
+                    metadata={
+                        "user_id": user_id,
+                        "plan": plan,
+                    },
+                    idempotency_key=idempotency_key,
+                )
+                await self.checkout_repo.record(
+                    user_id,
+                    claim_id=claim_id,
+                    checkout_session_id=checkout_session.get("id", ""),
+                    checkout_url=checkout_session.get("url", ""),
+                )
+            except Exception:
+                await self.checkout_repo.release(user_id, claim_id)
+                raise
 
             checkout_url = checkout_session.get("url")
             logger.info("Created Stripe checkout session")
@@ -107,6 +191,9 @@ class SubscriptionService:
         except StripeError as e:
             logger.error("Stripe operation failed: %s", type(e).__name__)
             raise
+        except CheckoutInProgressError as e:
+            logger.info("Checkout already in progress: %s", type(e).__name__)
+            raise
         except Exception as e:
             logger.error("Unexpected subscription error: %s", type(e).__name__)
             raise
@@ -114,6 +201,8 @@ class SubscriptionService:
     async def _get_or_create_stripe_customer(
         self,
         user: Dict[str, Any],
+        *,
+        idempotency_key: str,
     ) -> str:
         """
         Stripe顧客を取得または作成
@@ -138,6 +227,7 @@ class SubscriptionService:
                 metadata={
                     "user_id": user.get("id"),
                 },
+                idempotency_key=idempotency_key,
             )
 
             customer_id = customer.get("id")
@@ -151,6 +241,37 @@ class SubscriptionService:
                 type(e).__name__,
             )
             raise
+
+    async def create_portal_session(self, user_id: str) -> str:
+        """既存契約ユーザー用のCustomer Portal URLを作成する。"""
+        user = await self.user_repo.find_by_id(user_id)
+        if not user:
+            raise ValueError(f"User not found: {user_id}")
+
+        customer_id = user.get("stripe_customer_id")
+        if not customer_id:
+            raise ValueError("No Stripe customer")
+
+        subscriptions = await self.stripe_client.list_subscriptions(
+            customer_id=customer_id
+        )
+        current_subscriptions = [
+            subscription
+            for subscription in subscriptions.get("data", [])
+            if subscription.get("status") != "canceled"
+        ]
+        if not current_subscriptions:
+            raise ValueError("No current Stripe subscription")
+
+        portal_urls = get_checkout_urls()
+        session = await self.stripe_client.create_portal_session(
+            customer_id=customer_id,
+            return_url=portal_urls["cancel_url"],
+        )
+        portal_url = session.get("url")
+        if not portal_url:
+            raise StripeError("Customer Portal URL is missing")
+        return portal_url
 
     async def handle_checkout_success(
         self,
@@ -194,17 +315,39 @@ class SubscriptionService:
 
                 try:
                     plan = get_plan_from_price_id(price_id)
-
-                    # Firestoreでプラン更新（webhookでも更新されるが念のため）
-                    await self.user_repo.update_subscription_plan(
-                        user["id"], plan
+                    subscription_status = subscription.get("status")
+                    effective_plan = (
+                        plan
+                        if subscription_status in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES
+                        else "free"
                     )
 
-                    logger.info("Updated user plan after checkout: plan=%s", plan)
+                    # Firestoreでプラン更新（webhookでも更新されるが念のため）
+                    await self.user_repo.update_subscription_data(
+                        user["id"],
+                        {
+                            "subscription_plan": effective_plan,
+                            "subscription_status": subscription_status or "active",
+                            "stripe_subscription_id": subscription_id,
+                            "current_period_start": subscription.get(
+                                "current_period_start"
+                            ),
+                            "current_period_end": subscription.get("current_period_end"),
+                            "cancel_at_period_end": bool(
+                                subscription.get("cancel_at_period_end", False)
+                            ),
+                        },
+                    )
+
+                    logger.info(
+                        "Updated user plan after checkout: plan=%s status=%s",
+                        effective_plan,
+                        subscription_status,
+                    )
 
                     return {
                         "status": "success",
-                        "plan": plan,
+                        "plan": effective_plan,
                         "user_id": user["id"],
                         "subscription_id": subscription_id,
                     }

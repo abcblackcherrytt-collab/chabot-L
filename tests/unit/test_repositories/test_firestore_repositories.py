@@ -12,6 +12,9 @@ from app.repositories.firestore_rag_permission_repository import (
 from app.repositories.firestore_stripe_event_repository import (
     FirestoreStripeEventRepository,
 )
+from app.repositories.firestore_checkout_session_repository import (
+    FirestoreCheckoutSessionRepository,
+)
 from app.repositories.firestore_usage_repository import FirestoreUsageRepository
 from app.repositories.firestore_user_repository import FirestoreUserRepository
 
@@ -50,6 +53,33 @@ async def test_bonus_messages_extend_daily_limit(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_usage_increment_preserves_bonus_messages(monkeypatch) -> None:
+    """回数更新でクーポン追加回数を上書き削除しないこと。"""
+    monkeypatch.setattr(usage_module.firestore, "async_transactional", lambda fn: fn)
+    document = MagicMock()
+    document.get = AsyncMock(
+        return_value=_snapshot(
+            "user-1_2026-09-28",
+            {"message_count": 1, "bonus_messages": 5},
+        )
+    )
+    collection = MagicMock()
+    collection.document.return_value = document
+    client = MagicMock()
+    client.collection.return_value = collection
+    transaction = MagicMock()
+    client.transaction.return_value = transaction
+    repository = FirestoreUsageRepository(client=client)
+
+    result = await repository.increment_with_limit_check("user-1", "free", 3)
+
+    assert result["success"] is True
+    transaction.set.assert_called_once()
+    assert transaction.set.call_args.kwargs["merge"] is True
+    assert "bonus_messages" not in transaction.set.call_args.args[1]
+
+
+@pytest.mark.asyncio
 async def test_user_repository_awaits_async_query() -> None:
     """LINEユーザー検索がAsyncClientのquery.getをawaitすること。"""
     snapshot = _snapshot("user-1", {"line_user_id": "U123", "is_active": True})
@@ -65,6 +95,115 @@ async def test_user_repository_awaits_async_query() -> None:
 
     assert result == {"id": "user-1", "line_user_id": "U123", "is_active": True}
     query.get.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stripe_customer_lock_claim_uses_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同一顧客WebhookロックをTransactionで取得すること。"""
+    from google.cloud import firestore as firestore_module
+
+    monkeypatch.setattr(firestore_module, "async_transactional", lambda fn: fn)
+    transaction = MagicMock()
+    document = MagicMock()
+    document.get = AsyncMock(return_value=MagicMock(exists=False))
+    client = MagicMock()
+    client.transaction.return_value = transaction
+    client.collection.return_value.document.return_value = document
+    repository = FirestoreStripeEventRepository(client=client)
+
+    assert await repository.claim_customer_lock("cus_1", "evt_1") is True
+
+    document.get.assert_awaited_once_with(transaction=transaction)
+    transaction.set.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_stripe_customer_lock_rejects_fresh_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """期限内の顧客ロックは再取得しないこと。"""
+    from datetime import datetime, timedelta, timezone
+    from google.cloud import firestore as firestore_module
+
+    monkeypatch.setattr(firestore_module, "async_transactional", lambda fn: fn)
+    transaction = MagicMock()
+    snapshot = MagicMock()
+    snapshot.exists = True
+    snapshot.to_dict.return_value = {
+        "event_id": "evt_other",
+        "expires_at": (
+            datetime.now(timezone.utc) + timedelta(minutes=1)
+        ).isoformat(),
+    }
+    document = MagicMock()
+    document.get = AsyncMock(return_value=snapshot)
+    client = MagicMock()
+    client.transaction.return_value = transaction
+    client.collection.return_value.document.return_value = document
+    repository = FirestoreStripeEventRepository(client=client)
+
+    assert await repository.claim_customer_lock("cus_1", "evt_1") is False
+    transaction.set.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_checkout_claim_uses_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checkout開始クレームをTransactionで取得すること。"""
+    from google.cloud import firestore as firestore_module
+
+    monkeypatch.setattr(firestore_module, "async_transactional", lambda fn: fn)
+    transaction = MagicMock()
+    document = MagicMock()
+    document.get = AsyncMock(return_value=MagicMock(exists=False))
+    client = MagicMock()
+    client.transaction.return_value = transaction
+    client.collection.return_value.document.return_value = document
+    repository = FirestoreCheckoutSessionRepository(client=client)
+
+    result = await repository.claim("user-1")
+
+    assert result["claimed"] is True
+    assert result["claim_id"]
+    document.get.assert_awaited_once_with(transaction=transaction)
+    transaction.set.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_checkout_claim_returns_existing_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """期限内のCheckout記録はURLを再利用すること。"""
+    from datetime import datetime, timedelta, timezone
+    from google.cloud import firestore as firestore_module
+
+    monkeypatch.setattr(firestore_module, "async_transactional", lambda fn: fn)
+    transaction = MagicMock()
+    snapshot = MagicMock()
+    snapshot.exists = True
+    snapshot.to_dict.return_value = {
+        "expires_at": (
+            datetime.now(timezone.utc) + timedelta(minutes=1)
+        ).isoformat(),
+        "checkout_url": "https://checkout.stripe.com/reuse",
+    }
+    document = MagicMock()
+    document.get = AsyncMock(return_value=snapshot)
+    client = MagicMock()
+    client.transaction.return_value = transaction
+    client.collection.return_value.document.return_value = document
+    repository = FirestoreCheckoutSessionRepository(client=client)
+
+    result = await repository.claim("user-1")
+
+    assert result == {
+        "claimed": False,
+        "checkout_url": "https://checkout.stripe.com/reuse",
+    }
+    transaction.set.assert_not_called()
 
 
 @pytest.mark.asyncio
