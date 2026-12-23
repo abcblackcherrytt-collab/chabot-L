@@ -376,6 +376,33 @@ async def test_plan_selection_page_disables_registered_basic_plan(
 
 
 @pytest.mark.asyncio
+async def test_plan_selection_page_shows_contract_management_for_subscribers(
+    monkeypatch,
+) -> None:
+    """既存契約者に支払い方法・解約の管理導線を独立表示すること。"""
+    _plan_selection_auth_mocks(
+        monkeypatch,
+        {
+            "id": "real-user-id",
+            "subscription_plan": "basic",
+            "subscription_status": "active",
+            "is_active": True,
+        },
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        client.cookies.set(
+            REFRESH_TOKEN_COOKIE_NAME,
+            "saved-refresh",
+            path="/api/v1",
+        )
+        response = await client.get("/api/v1/subscription/select")
+
+    assert response.status_code == 200
+    assert "お支払い方法・解約の管理" in response.text
+    assert "href='/api/v1/subscription/manage'" in response.text
+
+@pytest.mark.asyncio
 async def test_plan_selection_page_disables_registered_pro_plan(
     monkeypatch,
 ) -> None:

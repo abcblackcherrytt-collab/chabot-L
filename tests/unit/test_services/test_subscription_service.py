@@ -374,3 +374,97 @@ async def test_portal_session_uses_customer_and_return_url(monkeypatch) -> None:
         customer_id="cus_existing",
         return_url="https://your-app.com/api/v1/subscription/portal-return",
     )
+
+
+@pytest.mark.asyncio
+async def test_status_reports_unpaid_contract_without_downgrade_error(
+    monkeypatch,
+) -> None:
+    """未払い契約を契約管理可能な状態として表示すること。"""
+    repository = MagicMock()
+    repository.find_by_id = AsyncMock(
+        return_value={
+            "id": "user-1",
+            "stripe_customer_id": "cus_existing",
+            "subscription_plan": "basic",
+        }
+    )
+    monkeypatch.setattr(
+        subscription_module, "FirestoreUserRepository", lambda: repository
+    )
+    client = MagicMock()
+    client.list_subscriptions = AsyncMock(
+        return_value={
+            "data": [
+                {
+                    "id": "sub_unpaid",
+                    "created": 200,
+                    "status": "past_due",
+                    "cancel_at_period_end": False,
+                    "items": {
+                        "data": [
+                            {
+                                "price": {"id": "price_basic"},
+                                "current_period_start": 100,
+                                "current_period_end": 200,
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        subscription_module,
+        "get_plan_from_price_id",
+        lambda price_id: "basic",
+    )
+    monkeypatch.setattr(
+        subscription_module,
+        "get_plan_config",
+        lambda plan: {"monthly_limit": 100},
+    )
+
+    result = await SubscriptionService(stripe_client=client).get_user_subscription_status(
+        user_id="user-1"
+    )
+
+    assert result["status"] == "past_due"
+    assert result["plan"] == "basic"
+    assert result["current_period_end"] == 200
+    assert result["cancel_at_period_end"] is False
+
+
+@pytest.mark.asyncio
+async def test_portal_allows_unpaid_but_rejects_expired_subscription(
+    monkeypatch,
+) -> None:
+    """未払い契約はPortal管理可能にし、終了済み契約は案内しないこと。"""
+    repository = MagicMock()
+    repository.find_by_id = AsyncMock(
+        return_value={"id": "user-1", "stripe_customer_id": "cus_existing"}
+    )
+    monkeypatch.setattr(
+        subscription_module, "FirestoreUserRepository", lambda: repository
+    )
+    client = MagicMock()
+    client.list_subscriptions = AsyncMock(
+        return_value={"data": [{"id": "sub_unpaid", "status": "past_due"}]}
+    )
+    client.create_portal_session = AsyncMock(
+        return_value={"url": "https://billing.stripe.com/unpaid"}
+    )
+
+    result = await SubscriptionService(stripe_client=client).create_portal_session(
+        user_id="user-1"
+    )
+
+    assert result == "https://billing.stripe.com/unpaid"
+
+    client.list_subscriptions = AsyncMock(
+        return_value={"data": [{"id": "sub_old", "status": "incomplete_expired"}]}
+    )
+    with pytest.raises(ValueError):
+        await SubscriptionService(stripe_client=client).create_portal_session(
+            user_id="user-1"
+        )

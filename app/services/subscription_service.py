@@ -52,6 +52,23 @@ class CheckoutInProgressError(RuntimeError):
     """同時申し込みまたは決済前セッションがすでに存在する場合。"""
 
 
+def _subscription_price_id(subscription: Dict[str, Any]) -> Optional[str]:
+    """SubscriptionオブジェクトからPrice IDを取り出す。"""
+    items = subscription.get("items", {}).get("data", [])
+    if not items:
+        return None
+    return items[0].get("price", {}).get("id")
+
+
+def _subscription_period_end(subscription: Dict[str, Any]) -> Optional[int]:
+    """新旧Stripe形式から現在の請求期間終了日を取り出す。"""
+    items = subscription.get("items", {}).get("data", [])
+    first_item = items[0] if items else {}
+    return subscription.get("current_period_end") or first_item.get(
+        "current_period_end"
+    )
+
+
 class SubscriptionService:
     """
     サブスクリプションサービス
@@ -362,7 +379,8 @@ class SubscriptionService:
         current_subscriptions = [
             subscription
             for subscription in subscriptions.get("data", [])
-            if subscription.get("status") != "canceled"
+            if subscription.get("status")
+            not in TERMINAL_STRIPE_SUBSCRIPTION_STATUSES
         ]
         if not current_subscriptions:
             raise ValueError("No current Stripe subscription")
@@ -413,9 +431,7 @@ class SubscriptionService:
                 )
 
                 # 価格IDからプランを特定
-                price_id = subscription.get("items", {}).get("data", [{}])[0].get(
-                    "price", {}
-                ).get("id")
+                price_id = _subscription_price_id(subscription)
 
                 try:
                     plan = get_plan_from_price_id(price_id)
@@ -436,8 +452,15 @@ class SubscriptionService:
                             "stripe_subscription_created_at": subscription.get("created"),
                             "current_period_start": subscription.get(
                                 "current_period_start"
+                            )
+                            or (
+                                subscription.get("items", {}).get("data", [{}])[0].get(
+                                    "current_period_start"
+                                )
                             ),
-                            "current_period_end": subscription.get("current_period_end"),
+                            "current_period_end": _subscription_period_end(
+                                subscription
+                            ),
                             "cancel_at_period_end": bool(
                                 subscription.get("cancel_at_period_end", False)
                             ),
@@ -515,35 +538,42 @@ class SubscriptionService:
                 customer_id=stripe_customer_id
             )
 
-            # アクティブなサブスクリプションを探す
-            active_subscriptions = [
+            # 終了済みを除外し、有効な契約から最新のものを扱う
+            current_subscriptions = [
                 sub
                 for sub in subscriptions.get("data", [])
-                if sub.get("status") == "active"
+                if sub.get("status") not in TERMINAL_STRIPE_SUBSCRIPTION_STATUSES
             ]
 
-            if not active_subscriptions:
+            if not current_subscriptions:
                 return {
                     "status": "no_active_subscription",
                     "plan": user.get("subscription_plan", "free"),
                 }
 
-            subscription = active_subscriptions[0]
+            subscription = max(
+                current_subscriptions,
+                key=lambda sub: sub.get("created") or 0,
+            )
 
             # 価格IDからプランを特定
-            price_id = subscription.get("items", {}).get("data", [{}])[0].get(
-                "price", {}
-            ).get("id")
+            price_id = _subscription_price_id(subscription)
 
             try:
                 plan = get_plan_from_price_id(price_id)
                 plan_config = get_plan_config(plan)
+                subscription_status = subscription.get("status")
 
                 return {
-                    "status": "active",
+                    "status": (
+                        "active"
+                        if subscription_status
+                        in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES
+                        else subscription_status
+                    ),
                     "plan": plan,
                     "subscription_id": subscription.get("id"),
-                    "current_period_end": subscription.get("current_period_end"),
+                    "current_period_end": _subscription_period_end(subscription),
                     "cancel_at_period_end": subscription.get("cancel_at_period_end"),
                     "monthly_limit": plan_config.get("monthly_limit"),
                 }

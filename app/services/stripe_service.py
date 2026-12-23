@@ -66,6 +66,8 @@ class StripeService:
     @staticmethod
     def _is_stale_subscription(user: Dict[str, Any], subscription_id: str) -> bool:
         """現在の契約と競合する古いSubscriptionイベントかを判定する。"""
+        if not subscription_id:
+            return False
         current_id = user.get("stripe_subscription_id")
         current_status = user.get("subscription_status")
         if not current_id or current_id == subscription_id:
@@ -110,6 +112,17 @@ class StripeService:
         """イベントから顧客単位ロックのキーを取り出す。"""
         customer_id = event.get("data", {}).get("object", {}).get("customer")
         return customer_id if isinstance(customer_id, str) and customer_id else None
+
+    def _event_mode_matches(self, event: Dict[str, Any]) -> bool:
+        """イベントのテスト/本番モードがAPI鍵と一致するかを判定する。"""
+        livemode = event.get("livemode")
+        if livemode is None:
+            return True
+        secret_key = getattr(self.client, "secret_key", "") or ""
+        if not isinstance(secret_key, str):
+            return True
+        expected_live = secret_key.startswith(("sk_live_", "rk_live_"))
+        return bool(livemode) == expected_live
 
     async def create_customer(
         self,
@@ -406,6 +419,11 @@ class StripeService:
             logger.warning("Stripe webhook event is already processing")
             return False
 
+        if not self._event_mode_matches(event):
+            logger.warning("Stripe webhook event mode mismatch")
+            await event_repository.mark_failed(event_id, "livemode_mismatch")
+            return False
+
         logger.info("Processing Stripe webhook event: event_type=%s", event_type)
         customer_id = self._event_customer_id(event)
         lock_claimed = False
@@ -422,6 +440,7 @@ class StripeService:
             handlers = {
                 "invoice.paid": self._handle_invoice_paid,
                 "invoice.payment_failed": self._handle_invoice_payment_failed,
+                "checkout.session.completed": self._handle_checkout_completed,
                 "customer.subscription.created": self._handle_subscription_created,
                 "customer.subscription.updated": self._handle_subscription_updated,
                 "customer.subscription.deleted": self._handle_subscription_deleted,
@@ -490,11 +509,19 @@ class StripeService:
             return True
 
         subscription = await self.client.retrieve_subscription(subscription_id)
+        try:
+            plan = self._plan_from_subscription(subscription)
+        except ValueError:
+            logger.warning(
+                "Ignore paid invoice with an unknown price: price_id=%s",
+                self._subscription_price_id(subscription),
+            )
+            return True
 
         await self._user_repository().update_subscription_data(
             user["id"],
             {
-                **self._subscription_updates(subscription, plan=None),
+                **self._subscription_updates(subscription, plan=plan),
                 "last_invoice_id": invoice.get("id"),
                 "last_invoice_status": "paid",
                 "last_payment_at": event.get("created"),
@@ -532,6 +559,16 @@ class StripeService:
             logger.warning("User not found for failed invoice customer")
             return False
 
+        last_payment_at = user.get("last_payment_at")
+        event_created = event.get("created")
+        if (
+            isinstance(last_payment_at, (int, float))
+            and isinstance(event_created, (int, float))
+            and event_created <= last_payment_at
+        ):
+            logger.info("Ignore late payment failure after successful payment")
+            return True
+
         if self._is_stale_subscription(user, subscription_id):
             logger.info("Ignore failed invoice for an old subscription")
             return True
@@ -551,7 +588,6 @@ class StripeService:
             user["id"],
             {
                 **status_updates,
-                "stripe_subscription_id": subscription_id,
                 "last_invoice_id": invoice.get("id"),
                 "last_invoice_status": "payment_failed",
                 "payment_failed_at": event.get("created"),
@@ -562,6 +598,54 @@ class StripeService:
             f"❌ お支払いに失敗しました（{attempt_count}回目）。\n\n"
             "お支払い方法を確認してください。\n"
             "支払いが完了するまでサービスが制限される可能性があります。",
+        )
+        return True
+
+    async def _handle_checkout_completed(
+        self,
+        event: Dict[str, Any],
+    ) -> bool:
+        """Checkout完了イベントで本人・契約を照合してFirestoreへ反映する。"""
+        session = event.get("data", {}).get("object", {})
+        customer_id = session.get("customer")
+        subscription_id = session.get("subscription")
+        metadata = session.get("metadata") or {}
+        claimed_user_id = metadata.get("user_id")
+
+        if not customer_id:
+            logger.warning("Checkout completed event missing customer")
+            return False
+        user = await self._user_repository().find_by_stripe_customer_id(customer_id)
+        if not user:
+            logger.warning("User not found for completed checkout customer")
+            return False
+        if claimed_user_id and claimed_user_id != user.get("id"):
+            logger.warning("Checkout metadata user does not own Stripe customer")
+            return False
+
+        if not subscription_id:
+            logger.info("Checkout completed without subscription")
+            return True
+
+        subscription = await self.client.retrieve_subscription(subscription_id)
+        if not self._should_accept_subscription(user, subscription):
+            logger.info("Ignore completed checkout for an old subscription")
+            return True
+        try:
+            plan = self._plan_from_subscription(subscription)
+        except ValueError:
+            logger.warning(
+                "Ignore completed checkout with an unknown price: price_id=%s",
+                self._subscription_price_id(subscription),
+            )
+            return True
+        if plan is None:
+            logger.warning("Completed checkout subscription has no price")
+            return False
+
+        await self._user_repository().update_subscription_data(
+            user["id"],
+            self._subscription_updates(subscription, plan=plan),
         )
         return True
 
@@ -596,7 +680,14 @@ class StripeService:
             logger.info("Ignore created event for an old subscription")
             return True
 
-        plan = self._plan_from_subscription(subscription)
+        try:
+            plan = self._plan_from_subscription(subscription)
+        except ValueError:
+            logger.warning(
+                "Ignore created subscription with an unknown price: price_id=%s",
+                self._subscription_price_id(subscription),
+            )
+            return True
         if plan is None:
             return False
         await self._user_repository().update_subscription_data(
@@ -638,7 +729,14 @@ class StripeService:
             logger.info("Ignore update for an old subscription")
             return True
 
-        plan = self._plan_from_subscription(subscription)
+        try:
+            plan = self._plan_from_subscription(subscription)
+        except ValueError:
+            logger.warning(
+                "Ignore updated subscription with an unknown price: price_id=%s",
+                self._subscription_price_id(subscription),
+            )
+            return True
         await self._user_repository().update_subscription_data(
             user["id"],
             self._subscription_updates(subscription, plan=plan),

@@ -237,6 +237,7 @@ class FirestoreUserRepository(BaseUserRepository):
             "subscription_plan",
             "subscription_status",
             "stripe_subscription_id",
+            "stripe_subscription_created_at",
             "current_period_start",
             "current_period_end",
             "cancel_at_period_end",

@@ -81,6 +81,7 @@ jobs:
             tests/unit/test_services/test_rag_service.py \
             tests/unit/test_services/test_firestore_auth_service.py \
             tests/unit/test_services/test_stripe_service.py \
+            tests/unit/test_services/test_subscription_service.py \
             tests/unit/test_subscription_privacy.py \
             -v --tb=short
           python -c "from app.server import app; assert app is not None"

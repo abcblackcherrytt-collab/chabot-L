@@ -240,6 +240,35 @@ async def test_user_repository_reactivates_existing_user() -> None:
 
 
 @pytest.mark.asyncio
+async def test_user_repository_saves_subscription_created_at() -> None:
+    """Webhook更新値の契約作成時刻を拒否せず保存すること。"""
+    document = MagicMock()
+    document.update = AsyncMock()
+    collection = MagicMock()
+    collection.document.return_value = document
+    client = MagicMock()
+    client.collection.return_value = collection
+    repository = FirestoreUserRepository(client=client)
+
+    await repository.update_subscription_data(
+        "user-1",
+        {
+            "subscription_plan": "basic",
+            "subscription_status": "active",
+            "stripe_subscription_id": "sub_new",
+            "stripe_subscription_created_at": 200,
+            "current_period_start": 100,
+            "current_period_end": 200,
+            "cancel_at_period_end": False,
+        },
+    )
+
+    update_data = document.update.await_args.args[0]
+    assert update_data["stripe_subscription_created_at"] == 200
+    assert "stripe_subscription_created_at" in update_data
+
+
+@pytest.mark.asyncio
 async def test_create_line_user_uses_stable_id_and_free_plan(monkeypatch) -> None:
     """最初のトークから作るユーザーが重複しにくいfreeアカウントになること。"""
     document = MagicMock()

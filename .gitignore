@@ -124,6 +124,9 @@ uploads/
 assets/
 static/media/
 
+# Local design references
+ref/
+
 # Developer directory
 developer/
 setting/

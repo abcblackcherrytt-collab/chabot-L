@@ -230,7 +230,8 @@ class TestStripeService:
             }},
         }
 
-        assert await service.process_webhook_event(event) is True
+        with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+            assert await service.process_webhook_event(event) is True
         updates = users.update_subscription_data.await_args.args[1]
         assert updates["subscription_status"] == "active"
         assert updates["last_invoice_status"] == "paid"
@@ -256,7 +257,8 @@ class TestStripeService:
             }},
         }
 
-        assert await service.process_webhook_event(event) is True
+        with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+            assert await service.process_webhook_event(event) is True
         updates = users.update_subscription_data.await_args.args[1]
         assert updates["stripe_subscription_id"] == "sub_test123"
         assert updates["current_period_end"] == 200
@@ -555,7 +557,8 @@ async def test_old_subscription_deletion_does_not_overwrite_past_due_contract() 
         "data": {"object": {"id": "sub_old", "customer": "cus_test123"}},
     }
 
-    assert await service.process_webhook_event(event) is True
+    with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+        assert await service.process_webhook_event(event) is True
     users.update_subscription_data.assert_not_awaited()
     line.send_subscription_notification.assert_not_awaited()
     events.mark_completed.assert_awaited_once_with("evt_old_deleted_past_due")
@@ -724,6 +727,208 @@ async def test_paid_invoice_does_not_activate_incomplete_subscription() -> None:
         }},
     }
 
-    assert await service.process_webhook_event(event) is True
+    with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+        assert await service.process_webhook_event(event) is True
     updates = users.update_subscription_data.await_args.args[1]
     assert updates["subscription_status"] == "incomplete"
+
+
+@pytest.mark.asyncio
+async def test_paid_invoice_restores_paid_plan_after_payment_failure() -> None:
+    """支払い回復後の入金イベントで有料プランを復元すること。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_test123",
+        "subscription_status": "past_due",
+        "subscription_plan": "free",
+    }
+    service, events, users, _ = _webhook_service(user=user)
+    event = {
+        "id": "evt_paid_recovery",
+        "type": "invoice.paid",
+        "created": 200,
+        "data": {"object": {
+            "id": "in_recovery",
+            "customer": "cus_test123",
+            "subscription": "sub_test123",
+        }},
+    }
+
+    with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+        assert await service.process_webhook_event(event) is True
+
+    updates = users.update_subscription_data.await_args.args[1]
+    assert updates["subscription_status"] == "active"
+    assert updates["subscription_plan"] == "basic"
+    assert updates["last_invoice_status"] == "paid"
+    events.mark_completed.assert_awaited_once_with("evt_paid_recovery")
+
+
+@pytest.mark.asyncio
+async def test_late_payment_failure_after_successful_payment_is_ignored() -> None:
+    """支払い成功後の遅着した失敗イベントで状態と通知を戻さないこと。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_test123",
+        "subscription_status": "active",
+        "subscription_plan": "basic",
+        "last_payment_at": 300,
+    }
+    service, events, users, line = _webhook_service(user=user)
+    event = {
+        "id": "evt_late_failure",
+        "type": "invoice.payment_failed",
+        "created": 200,
+        "data": {"object": {
+            "id": "in_failed",
+            "customer": "cus_test123",
+            "subscription": "sub_test123",
+            "attempt_count": 1,
+        }},
+    }
+
+    assert await service.process_webhook_event(event) is True
+    users.update_subscription_data.assert_not_awaited()
+    line.send_subscription_notification.assert_not_awaited()
+    events.mark_completed.assert_awaited_once_with("evt_late_failure")
+
+
+@pytest.mark.asyncio
+async def test_payment_failed_without_subscription_keeps_existing_contract() -> None:
+    """契約IDのない請求失敗で既存契約IDを上書き削除しないこと。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_test123",
+        "subscription_status": "active",
+        "subscription_plan": "basic",
+    }
+    service, _, users, _ = _webhook_service(user=user)
+    event = {
+        "id": "evt_failed_no_sub",
+        "type": "invoice.payment_failed",
+        "created": 200,
+        "data": {"object": {
+            "id": "in_failed_no_sub",
+            "customer": "cus_test123",
+            "attempt_count": 1,
+        }},
+    }
+
+    assert await service.process_webhook_event(event) is True
+    updates = users.update_subscription_data.await_args.args[1]
+    assert "stripe_subscription_id" not in updates
+    assert updates["subscription_status"] == "past_due"
+
+
+@pytest.mark.asyncio
+async def test_checkout_completed_persists_verified_subscription() -> None:
+    """Checkout完了イベントで本人確認後に契約状態を保存すること。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+    }
+    service, events, users, _ = _webhook_service(user=user)
+    event = {
+        "id": "evt_checkout_completed",
+        "type": "checkout.session.completed",
+        "created": 1,
+        "data": {"object": {
+            "id": "cs_test123",
+            "customer": "cus_test123",
+            "subscription": "sub_test123",
+            "metadata": {"user_id": "user-123"},
+        }},
+    }
+
+    with patch("app.core.pricing.get_plan_from_price_id", return_value="basic"):
+        assert await service.process_webhook_event(event) is True
+
+    updates = users.update_subscription_data.await_args.args[1]
+    assert updates["subscription_plan"] == "basic"
+    assert updates["stripe_subscription_id"] == "sub_test123"
+    events.mark_completed.assert_awaited_once_with("evt_checkout_completed")
+
+
+@pytest.mark.asyncio
+async def test_checkout_completed_rejects_customer_owner_mismatch() -> None:
+    """Checkout metadataのユーザーが顧客保有者と一致しない場合は失敗扱いにすること。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+    }
+    service, events, users, _ = _webhook_service(user=user)
+    event = {
+        "id": "evt_checkout_mismatch",
+        "type": "checkout.session.completed",
+        "created": 1,
+        "data": {"object": {
+            "id": "cs_other",
+            "customer": "cus_test123",
+            "subscription": "sub_test123",
+            "metadata": {"user_id": "user-other"},
+        }},
+    }
+
+    assert await service.process_webhook_event(event) is False
+    users.update_subscription_data.assert_not_awaited()
+    events.mark_failed.assert_awaited_once_with(
+        "evt_checkout_mismatch", "handler_failed"
+    )
+
+
+@pytest.mark.asyncio
+async def test_webhook_livemode_mismatch_is_rejected() -> None:
+    """テスト鍵運用中に本番モードのイベントを拒否すること。"""
+    service, events, users, _ = _webhook_service(user=None)
+    service.client.secret_key = "sk_test_key"
+    event = {
+        "id": "evt_live_mode",
+        "type": "invoice.paid",
+        "created": 1,
+        "livemode": True,
+        "data": {"object": {"customer": "cus_test123"}},
+    }
+
+    assert await service.process_webhook_event(event) is False
+    users.update_subscription_data.assert_not_awaited()
+    events.mark_failed.assert_awaited_once_with("evt_live_mode", "livemode_mismatch")
+
+
+@pytest.mark.asyncio
+async def test_unknown_price_update_is_recorded_without_failure() -> None:
+    """未知Priceの更新イベントを失敗再送にせず完了記録すること。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_test123",
+    }
+    service, events, users, _ = _webhook_service(user=user)
+    event = {
+        "id": "evt_unknown_price",
+        "type": "customer.subscription.updated",
+        "created": 1,
+        "data": {"object": {
+            "id": "sub_test123",
+            "customer": "cus_test123",
+            "status": "active",
+        }},
+    }
+
+    with patch(
+        "app.core.pricing.get_plan_from_price_id",
+        side_effect=ValueError("unknown price"),
+    ):
+        assert await service.process_webhook_event(event) is True
+
+    users.update_subscription_data.assert_not_awaited()
+    events.mark_failed.assert_not_awaited()
+    events.mark_completed.assert_awaited_once_with("evt_unknown_price")

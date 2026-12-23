@@ -70,6 +70,10 @@ PLAN_SELECTION_CSS = """
   .arrow { float: right; color: #536bd0; font-size: 1.4rem; }
   .note { margin: 24px 2px 0; color: #778197; font-size: .78rem; line-height: 1.7; }
   .note strong { color: #59647b; }
+  .manage-box { margin: 22px 0 0; padding: 18px 22px; border: 1px solid #d5def3; border-radius: 16px; background: #fff; }
+  .manage-box h2 { font-size: 1rem; }
+  .manage-box p { margin: 8px 0 14px; color: #59647b; font-size: .86rem; line-height: 1.6; }
+  .manage-box a { display: inline-block; padding: 10px 16px; border-radius: 10px; background: #172033; color: #fff; font-size: .86rem; font-weight: 700; text-decoration: none; }
   @media (prefers-reduced-motion: reduce) { .plan { transition: none; } .plan:hover { transform: none; } }
   @media (min-width: 620px) { .plans { grid-template-columns: 1fr 1fr; } }
 """
@@ -92,6 +96,7 @@ PLAN_SELECTION_TEMPLATE = """<!doctype html>
 {basic_card}
 {pro_card}
   </section>
+{manage_section}
   <p class='note'><strong>お申し込みについて</strong><br>ボタンを押すとLINEログイン後、Stripeの決済ページへ移動します。プランの変更・解約はいつでも行えます。</p>
 </main></body></html>"""
 
@@ -166,6 +171,19 @@ def _current_plan_banner(current_plan: str) -> str:
     )
 
 
+def _manage_section(has_paid_contract: bool) -> str:
+    """既存契約ユーザー用の契約管理リンクを組み立てる。"""
+    if not has_paid_contract:
+        return ""
+    return (
+        "  <section class='manage-box' aria-label='契約管理'>\n"
+        "    <h2>お支払い方法・解約の管理</h2>\n"
+        "    <p>カード変更・請求先の確認・プラン変更・解約はStripeの契約管理画面から行えます。</p>\n"
+        "    <a href='/api/v1/subscription/manage'>契約管理画面を開く</a>\n"
+        "  </section>"
+    )
+
+
 def _render_plan_selection_page(
     current_plan: str | None,
     *,
@@ -185,6 +203,7 @@ def _render_plan_selection_page(
             is_current=current_plan == "pro",
             has_paid_contract=has_paid_contract,
         ),
+        manage_section=_manage_section(has_paid_contract),
     )
 
 
@@ -217,6 +236,9 @@ class SubscriptionStatusResponse(BaseModel):
     plan: str | None = Field(None, description="プラン名")
     subscription_id: str | None = Field(None, description="StripeサブスクリプションID")
     current_period_end: int | str | None = Field(None, description="現在の期間終了日")
+    cancel_at_period_end: bool | None = Field(
+        None, description="期間末での解約予約状態"
+    )
     monthly_limit: int | None = Field(None, description="月次メッセージ制限")
 
 
@@ -479,9 +501,12 @@ async def checkout_success() -> HTMLResponse:
     return HTMLResponse(
         "<!doctype html><html lang='ja'><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>登録完了</title><body style='font-family:sans-serif;max-width:36rem;"
-        "margin:4rem auto;padding:1rem'><h1>プラン登録を受け付けました</h1>"
-        "<p>LINEに戻って、そのままChabotをご利用ください。</p></body></html>"
+        "<title>登録受け付け完了</title><body style='font-family:sans-serif;"
+        "max-width:36rem;margin:4rem auto;padding:1rem'>"
+        "<h1>プラン登録を受け付けました</h1>"
+        "<p>契約状態の反映には少し時間がかかる場合があります。しばらく経っても"
+        "有料プランへ切り替わらない場合は、契約管理画面でご確認ください。</p>"
+        "</body></html>"
     )
 
 
