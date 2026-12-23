@@ -18,7 +18,7 @@ from app.repositories.refresh_token import RefreshTokenRepository
 def _utcnow() -> datetime:
     # SQLiteはタイムゾーン付きdatetimeのオフセットを保持しないため、
     # リポジトリ比較でaware/naive混在エラーを起こさないようnaiveで統一する。
-    return datetime.utcnow()
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _token_data(
@@ -154,7 +154,9 @@ class TestRefreshTokenRepository:
         )
         await repo.revoke_token(target.id)
 
-        deleted_count = await repo.delete_expired_tokens(before_date=datetime.utcnow())
+        deleted_count = await repo.delete_expired_tokens(
+            before_date=datetime.now(timezone.utc).replace(tzinfo=None)
+        )
 
         assert deleted_count == 1
         assert await repo.get_by_id(target.id) is None

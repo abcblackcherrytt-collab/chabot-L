@@ -111,14 +111,14 @@ class TestStripeClient:
         client = StripeClient()
 
         # 古いイベントを追加
-        old_time = datetime.datetime.utcnow() - datetime.timedelta(hours=30)
+        old_time = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=30)
         client.mark_event_processed(
             "evt_old123",
             {"processed_at": old_time}
         )
 
         # 新しいイベントを追加
-        new_time = datetime.datetime.utcnow() - datetime.timedelta(hours=10)
+        new_time = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=10)
         client.mark_event_processed(
             "evt_new123",
             {"processed_at": new_time}

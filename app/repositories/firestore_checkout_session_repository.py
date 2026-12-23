@@ -35,6 +35,8 @@ class FirestoreCheckoutSessionRepository:
                 if expires_at and expires_at > now:
                     return {
                         "claimed": False,
+                        "claim_id": stored.get("claim_id"),
+                        "checkout_session_id": stored.get("checkout_session_id"),
                         "checkout_url": stored.get("checkout_url"),
                     }
 
@@ -75,7 +77,7 @@ class FirestoreCheckoutSessionRepository:
         )
 
     async def release(self, user_id: str, claim_id: str) -> None:
-        """失敗した自分のCheckout開始権だけを解放する。"""
+        """指定したclaim_idのCheckout開始権を解放する。"""
         document = self.db.collection(self.collection_name).document(user_id)
         transaction = self.db.transaction()
 

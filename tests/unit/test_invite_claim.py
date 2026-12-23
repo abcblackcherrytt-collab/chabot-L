@@ -128,12 +128,14 @@ async def test_invite_complete_consumes_invite(monkeypatch) -> None:
     claim_token = invite_api._create_claim_token("inv-1")
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(
-            "/api/v1/invite/complete",
-            cookies={
+        client.cookies.update(
+            {
                 invite_api.CLAIM_COOKIE_NAME: claim_token,
                 "chabot_refresh_token": "valid-refresh",
-            },
+            }
+        )
+        response = await client.get(
+            "/api/v1/invite/complete",
         )
 
     assert response.status_code == 200
@@ -172,12 +174,14 @@ async def test_invite_complete_rejects_used_invite(monkeypatch) -> None:
     claim_token = invite_api._create_claim_token("inv-1")
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(
-            "/api/v1/invite/complete",
-            cookies={
+        client.cookies.update(
+            {
                 invite_api.CLAIM_COOKIE_NAME: claim_token,
                 "chabot_refresh_token": "valid-refresh",
-            },
+            }
+        )
+        response = await client.get(
+            "/api/v1/invite/complete",
         )
 
     assert response.status_code == 200

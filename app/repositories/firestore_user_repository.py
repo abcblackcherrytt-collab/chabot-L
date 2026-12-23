@@ -204,7 +204,7 @@ class FirestoreUserRepository(BaseUserRepository):
             # 更新データ
             update_data = {
                 'subscription_plan': plan,
-                'updated_at': datetime.utcnow().isoformat()
+                'updated_at': datetime.now(timezone.utc).isoformat()
             }
 
             # プラン変更に応じてステータスも更新
@@ -285,7 +285,7 @@ class FirestoreUserRepository(BaseUserRepository):
 
             await doc_ref.update({
                 'is_active': False,
-                'updated_at': datetime.utcnow().isoformat()
+                'updated_at': datetime.now(timezone.utc).isoformat()
             })
 
             logger.info("Deactivated user")
@@ -353,7 +353,7 @@ class FirestoreUserRepository(BaseUserRepository):
 
             await doc_ref.update({
                 'stripe_customer_id': stripe_customer_id,
-                'updated_at': datetime.utcnow().isoformat()
+                'updated_at': datetime.now(timezone.utc).isoformat()
             })
 
             logger.info("Updated Stripe customer link")

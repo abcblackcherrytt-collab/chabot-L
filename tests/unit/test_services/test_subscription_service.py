@@ -65,6 +65,42 @@ async def test_checkout_rejects_existing_stripe_subscription(monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
+async def test_checkout_allows_new_session_after_incomplete_expired(
+    monkeypatch,
+    checkout_repository,
+) -> None:
+    """初回決済が期限切れ終了した契約は再申し込みを妨げないこと。"""
+    repository = MagicMock()
+    repository.find_by_id = AsyncMock(
+        return_value={"id": "user-1", "stripe_customer_id": "cus_existing"}
+    )
+    monkeypatch.setattr(
+        subscription_module, "FirestoreUserRepository", lambda: repository
+    )
+    client = MagicMock()
+    client.list_subscriptions = AsyncMock(
+        return_value={"data": [{"id": "sub_expired", "status": "incomplete_expired"}]}
+    )
+    client.list_checkout_sessions = AsyncMock(return_value={"data": []})
+    client.create_checkout_session = AsyncMock(
+        return_value={"id": "cs_new", "url": "https://checkout.stripe.com/new"}
+    )
+    checkout_repository.claim = AsyncMock(
+        return_value={"claimed": True, "claim_id": "claim-new"}
+    )
+    monkeypatch.setattr(
+        subscription_module, "get_plan_config", lambda plan: {"price_id": "price_1"}
+    )
+
+    result = await SubscriptionService(stripe_client=client).create_checkout_session(
+        user_id="user-1", plan="basic"
+    )
+
+    assert result == "https://checkout.stripe.com/new"
+    client.create_checkout_session.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_new_customer_uses_claim_scoped_idempotency_key(
     monkeypatch,
 ) -> None:
@@ -256,6 +292,59 @@ async def test_concurrent_checkout_is_prevented_by_claim(
         == "chabot-checkout:user-1:claim-1"
     )
     checkout_repository.record.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_recorded_checkout_url_is_revalidated_before_reuse(
+    monkeypatch,
+    checkout_repository,
+) -> None:
+    """キャッシュ済みCheckout URLはOpenかつ同一プランのときだけ使うこと。"""
+    repository = MagicMock()
+    repository.find_by_id = AsyncMock(
+        return_value={"id": "user-1", "stripe_customer_id": "cus_existing"}
+    )
+    monkeypatch.setattr(
+        subscription_module, "FirestoreUserRepository", lambda: repository
+    )
+    client = MagicMock()
+    client.list_subscriptions = AsyncMock(return_value={"data": []})
+    client.list_checkout_sessions = AsyncMock(return_value={"data": []})
+    client.get_checkout_session = AsyncMock(
+        return_value={
+            "id": "cs_old",
+            "status": "expired",
+            "metadata": {"plan": "basic"},
+        }
+    )
+    client.create_checkout_session = AsyncMock(
+        return_value={"id": "cs_pro", "url": "https://checkout.stripe.com/pro"}
+    )
+    checkout_repository.claim = AsyncMock(
+        side_effect=[
+            {
+                "claimed": False,
+                "claim_id": "claim-old",
+                "checkout_session_id": "cs_old",
+                "checkout_url": "https://checkout.stripe.com/old",
+            },
+            {"claimed": True, "claim_id": "claim-pro"},
+        ]
+    )
+    checkout_repository.invalidate = AsyncMock()
+    monkeypatch.setattr(
+        subscription_module, "get_plan_config", lambda plan: {"price_id": "price_pro"}
+    )
+
+    result = await SubscriptionService(stripe_client=client).create_checkout_session(
+        user_id="user-1", plan="pro"
+    )
+
+    assert result == "https://checkout.stripe.com/pro"
+    client.get_checkout_session.assert_awaited_once_with("cs_old")
+    checkout_repository.invalidate.assert_awaited_once_with("user-1", "cs_old")
+    checkout_repository.release.assert_awaited_once_with("user-1", "claim-old")
+    client.create_checkout_session.assert_awaited_once()
 
 
 @pytest.mark.asyncio

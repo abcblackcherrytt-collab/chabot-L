@@ -126,10 +126,10 @@ class FirestoreRagPermissionRepository:
             作成された RAG 権限データ
         """
         try:
-            from datetime import datetime
+            from datetime import datetime, timezone
             import uuid
 
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             perm_id = str(uuid.uuid4())
 
             perm_data = {
@@ -172,7 +172,7 @@ class FirestoreRagPermissionRepository:
             更新後の RAG 権限データ、存在しない場合は None
         """
         try:
-            from datetime import datetime
+            from datetime import datetime, timezone
 
             # まず対象のドキュメントを検索
             docs = await self.db.collection(self.collection_name)\
@@ -184,7 +184,10 @@ class FirestoreRagPermissionRepository:
                 doc_ref = self.db.collection(self.collection_name).document(doc.id)
 
                 # 更新データにタイムスタンプを追加
-                update_data = {**updates, 'updated_at': datetime.utcnow().isoformat()}
+                update_data = {
+                    **updates,
+                    'updated_at': datetime.now(timezone.utc).isoformat(),
+                }
 
                 await doc_ref.update(update_data)
 

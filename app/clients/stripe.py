@@ -166,7 +166,9 @@ class StripeClient(BaseClient):
         """
         import datetime
 
-        cutoff_time = datetime.datetime.utcnow() - datetime.timedelta(hours=hours_old)
+        cutoff_time = datetime.datetime.now(datetime.UTC) - datetime.timedelta(
+            hours=hours_old
+        )
 
         cleared_count = 0
         for event_id, event_data in list(self._processed_events.items()):

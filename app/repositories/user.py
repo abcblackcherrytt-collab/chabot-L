@@ -223,7 +223,7 @@ class UserRepository(BaseRepository[User], BaseUserRepository):
         try:
             from app.models.subscription import Subscription
             from sqlalchemy import select
-            from datetime import datetime
+            from datetime import datetime, timezone
 
             # ユーザーの最新サブスクリプションを取得
             result = await self.db.execute(
@@ -238,7 +238,7 @@ class UserRepository(BaseRepository[User], BaseUserRepository):
                 # 既存のサブスクリプションを更新
                 subscription.plan = plan
                 subscription.status = 'active' if plan == 'free' else subscription.status
-                subscription.updated_at = datetime.utcnow()
+                subscription.updated_at = datetime.now(timezone.utc)
                 await self.db.commit()
                 await self.db.refresh(subscription)
 
@@ -254,8 +254,8 @@ class UserRepository(BaseRepository[User], BaseUserRepository):
                     user_id=user_id,
                     plan=plan,
                     status='active',
-                    created_at=datetime.utcnow(),
-                    updated_at=datetime.utcnow()
+                    created_at=datetime.now(timezone.utc),
+                    updated_at=datetime.now(timezone.utc)
                 )
                 self.db.add(new_subscription)
                 await self.db.commit()
@@ -297,12 +297,12 @@ class UserRepository(BaseRepository[User], BaseUserRepository):
             user_id: ユーザーID
         """
         try:
-            from datetime import datetime
+            from datetime import datetime, timezone
 
             user = await self.get(user_id)
             if user:
                 user.is_active = False
-                user.updated_at = datetime.utcnow()
+                user.updated_at = datetime.now(timezone.utc)
                 await self.db.commit()
                 logger.info("Deactivated user")
         except Exception as e:
@@ -312,12 +312,12 @@ class UserRepository(BaseRepository[User], BaseUserRepository):
     async def activate_user(self, user_id: str) -> None:
         """再フォローした既存ユーザーを有効化する。"""
         try:
-            from datetime import datetime
+            from datetime import datetime, timezone
 
             user = await self.get(user_id)
             if user:
                 user.is_active = True
-                user.updated_at = datetime.utcnow()
+                user.updated_at = datetime.now(timezone.utc)
                 await self.db.commit()
                 logger.info("Activated user")
         except Exception as e:
@@ -375,12 +375,12 @@ class UserRepository(BaseRepository[User], BaseUserRepository):
             stripe_customer_id: Stripe カスタマーID
         """
         try:
-            from datetime import datetime
+            from datetime import datetime, timezone
 
             user = await self.get(user_id)
             if user:
                 user.stripe_customer_id = stripe_customer_id
-                user.updated_at = datetime.utcnow()
+                user.updated_at = datetime.now(timezone.utc)
                 await self.db.commit()
                 logger.info("Updated Stripe customer reference for user")
         except Exception as e:

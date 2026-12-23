@@ -36,7 +36,6 @@ def _async_transaction() -> MagicMock:
     transaction._begin = AsyncMock()
     transaction._commit = AsyncMock()
     transaction._rollback = AsyncMock()
-    transaction.set = AsyncMock()
     return transaction
 
 
@@ -57,7 +56,6 @@ async def test_bonus_messages_extend_daily_limit(monkeypatch) -> None:
     client.collection.return_value = collection
     transaction = MagicMock()
     client.transaction.return_value = transaction
-    transaction.set = AsyncMock()
     repository = FirestoreUsageRepository(client=client)
 
     result = await repository.increment_with_limit_check("user-1", "free", 3)
@@ -215,6 +213,8 @@ async def test_checkout_claim_returns_existing_url(
 
     assert result == {
         "claimed": False,
+        "claim_id": None,
+        "checkout_session_id": None,
         "checkout_url": "https://checkout.stripe.com/reuse",
     }
     transaction.set.assert_not_called()
@@ -251,7 +251,6 @@ async def test_create_line_user_uses_stable_id_and_free_plan(monkeypatch) -> Non
     client.collection.return_value = collection
     transaction = _async_transaction()
     client.transaction.return_value = transaction
-    transaction.set = AsyncMock()
     repository = FirestoreUserRepository(client=client)
 
     result = await repository.create_line_user(

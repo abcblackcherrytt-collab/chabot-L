@@ -527,6 +527,41 @@ async def test_old_subscription_deletion_does_not_cancel_new_contract() -> None:
 
 
 @pytest.mark.asyncio
+async def test_old_subscription_deletion_does_not_overwrite_past_due_contract() -> None:
+    """古い解約イベントで新しい未払い契約をcanceledへ上書きしないこと。"""
+    user = {
+        "id": "user-123",
+        "line_user_id": "U_test123",
+        "stripe_customer_id": "cus_test123",
+        "stripe_subscription_id": "sub_new",
+        "subscription_status": "past_due",
+        "subscription_plan": "free",
+        "stripe_subscription_created_at": 200,
+    }
+    service, events, users, line = _webhook_service(user=user)
+    service.client.retrieve_subscription = AsyncMock(
+        return_value={
+            "id": "sub_old",
+            "customer": "cus_test123",
+            "created": 100,
+            "status": "canceled",
+            "items": {"data": [{"price": {"id": "price_test_basic"}}]},
+        }
+    )
+    event = {
+        "id": "evt_old_deleted_past_due",
+        "type": "customer.subscription.deleted",
+        "created": 1,
+        "data": {"object": {"id": "sub_old", "customer": "cus_test123"}},
+    }
+
+    assert await service.process_webhook_event(event) is True
+    users.update_subscription_data.assert_not_awaited()
+    line.send_subscription_notification.assert_not_awaited()
+    events.mark_completed.assert_awaited_once_with("evt_old_deleted_past_due")
+
+
+@pytest.mark.asyncio
 async def test_new_subscription_arrives_before_old_deletion() -> None:
     """旧契約の解約通知より新契約が先でも、新しい有効契約を保存すること。"""
     user = {

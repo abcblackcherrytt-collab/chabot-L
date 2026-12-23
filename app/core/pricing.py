@@ -24,6 +24,10 @@ DAILY_MESSAGE_LIMITS: Dict[str, int] = {
 ACTIVE_STRIPE_SUBSCRIPTION_STATUSES = {"active", "trialing"}
 
 
+# Stripe上で終了済みの契約状態。新しいCheckoutやPortal管理の対象にしない。
+TERMINAL_STRIPE_SUBSCRIPTION_STATUSES = {"canceled", "incomplete_expired"}
+
+
 def is_stripe_plan_usable(user: Dict[str, Any]) -> bool:
     """Firestore保存値からStripe契約による有料利用可否を判定する。"""
     plan = user.get("subscription_plan")

@@ -84,17 +84,13 @@ class StripeService:
         if not current_id or current_id == subscription_id:
             return True
 
-        if subscription.get("status") not in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES:
-            return (
-                user.get("subscription_status")
-                not in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES
-            )
-
         current_created = user.get("stripe_subscription_created_at")
         subscription_created = subscription.get("created")
-        if current_created is None or subscription_created is None:
-            return True
-        return subscription_created >= current_created
+        if current_created is not None and subscription_created is not None:
+            return subscription_created >= current_created
+        # 作成時刻が揃わない旧データでは、有効な契約だけを新しい候補として
+        # 受け付ける。終了済みイベントで現在の未払い契約を上書きしない。
+        return subscription.get("status") in ACTIVE_STRIPE_SUBSCRIPTION_STATUSES
 
     @staticmethod
     def _plan_from_subscription(subscription: Dict[str, Any]) -> Optional[str]:

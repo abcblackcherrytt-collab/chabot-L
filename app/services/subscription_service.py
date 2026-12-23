@@ -12,6 +12,7 @@ from app.clients.stripe import StripeClient, StripeError
 from app.core.config import settings
 from app.core.pricing import (
     ACTIVE_STRIPE_SUBSCRIPTION_STATUSES,
+    TERMINAL_STRIPE_SUBSCRIPTION_STATUSES,
     get_checkout_urls,
     get_plan_config,
     get_plan_from_price_id,
@@ -112,7 +113,8 @@ class SubscriptionService:
                 current_subscriptions = [
                     subscription
                     for subscription in subscriptions.get("data", [])
-                    if subscription.get("status") != "canceled"
+                    if subscription.get("status")
+                    not in TERMINAL_STRIPE_SUBSCRIPTION_STATUSES
                 ]
                 if current_subscriptions:
                     logger.info(
@@ -159,32 +161,88 @@ class SubscriptionService:
             if not checkout_claim.get("claimed"):
                 existing_url = checkout_claim.get("checkout_url")
                 if existing_url:
-                    return existing_url
-                if user.get("stripe_customer_id"):
-                    checkout_sessions = (
-                        await self.stripe_client.list_checkout_sessions(
-                            customer_id=user["stripe_customer_id"], status="open"
+                    existing_session_id = checkout_claim.get("checkout_session_id")
+                    if existing_session_id:
+                        cached_session = await self.stripe_client.get_checkout_session(
+                            existing_session_id
                         )
+                        if (
+                            cached_session.get("status") == "open"
+                            and _checkout_session_matches_plan(
+                                cached_session,
+                                plan=plan,
+                                price_id=price_id,
+                            )
+                        ):
+                            logger.info("Reusing a recorded open Checkout session")
+                            return existing_url
+
+                        if cached_session.get("status") == "open":
+                            await self.stripe_client.expire_checkout_session(
+                                existing_session_id
+                            )
+                        await self.checkout_repo.invalidate(
+                            user_id,
+                            existing_session_id,
+                        )
+
+                    existing_claim_id = checkout_claim.get("claim_id")
+                    if existing_claim_id:
+                        await self.checkout_repo.release(
+                            user_id,
+                            existing_claim_id,
+                        )
+
+                    checkout_claim = await self.checkout_repo.claim(user_id)
+                    if not checkout_claim.get("claimed"):
+                        replacement_url = checkout_claim.get("checkout_url")
+                        replacement_session_id = checkout_claim.get(
+                            "checkout_session_id"
+                        )
+                        if replacement_url and replacement_session_id:
+                            replacement_session = (
+                                await self.stripe_client.get_checkout_session(
+                                    replacement_session_id
+                                )
+                            )
+                            if (
+                                replacement_session.get("status") == "open"
+                                and _checkout_session_matches_plan(
+                                    replacement_session,
+                                    plan=plan,
+                                    price_id=price_id,
+                                )
+                            ):
+                                return replacement_url
+                        raise CheckoutInProgressError(
+                            "Checkout session is already being prepared"
+                        )
+                else:
+                    if user.get("stripe_customer_id"):
+                        checkout_sessions = (
+                            await self.stripe_client.list_checkout_sessions(
+                                customer_id=user["stripe_customer_id"], status="open"
+                            )
+                        )
+                        open_sessions = [
+                            session
+                            for session in checkout_sessions.get("data", [])
+                            if session.get("url")
+                        ]
+                        matching_sessions = [
+                            session
+                            for session in open_sessions
+                            if _checkout_session_matches_plan(
+                                session,
+                                plan=plan,
+                                price_id=price_id,
+                            )
+                        ]
+                        if matching_sessions:
+                            return matching_sessions[0]["url"]
+                    raise CheckoutInProgressError(
+                        "Checkout session is already being prepared"
                     )
-                    open_sessions = [
-                        session
-                        for session in checkout_sessions.get("data", [])
-                        if session.get("url")
-                    ]
-                    matching_sessions = [
-                        session
-                        for session in open_sessions
-                        if _checkout_session_matches_plan(
-                            session,
-                            plan=plan,
-                            price_id=price_id,
-                        )
-                    ]
-                    if matching_sessions:
-                        return matching_sessions[0]["url"]
-                raise CheckoutInProgressError(
-                    "Checkout session is already being prepared"
-                )
 
             claim_id = checkout_claim["claim_id"]
             try:
