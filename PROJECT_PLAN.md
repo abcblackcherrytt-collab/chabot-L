@@ -10,7 +10,7 @@
 
 ## 0. 現在の結論
 
-**2026-12-23 Stripe契約保存と登録情報変更のコード修正（ローカル実装・テスト済み・本番未反映）**: 契約作成時刻 stripe_subscription_created_at の保存拒否を修正し、invoice.paidで支払い回復後の有料プラン復元、遅着した支払い失敗の抑止、契約IDのない請求失敗での契約ID保持、checkout.session.completed の本人照合つき反映、未知Priceの非再送扱い、テスト/本番モード不一致イベントの拒否、/status の未払い・解約予約・新形式請求期間対応、プラン選択画面の契約管理リンク独立表示、Portal対象から終了済み契約の除外を実装した。全unit 340件合格・compileall合格。LINEブロック後もStripe請求を継続する仕様をユーザーが2026-12-23に確認したため、ブロックと解約の連動は行わない。実課金切替前の残作業はP1-2a参照。本番リビジョン・Stripe設定・実データの確認とE2Eは未実施。
+**2026-12-23 Stripe契約保存と登録情報変更のコード修正（本番反映済み）**: 契約作成時刻 stripe_subscription_created_at の保存拒否を修正し、invoice.paidで支払い回復後の有料プラン復元、遅着した支払い失敗の抑止、契約IDのない請求失敗での契約ID保持、checkout.session.completed の本人照合つき反映、未知Priceの非再送扱い、テスト/本番モード不一致イベントの拒否、/status の未払い・解約予約・新形式請求期間対応、プラン選択画面の契約管理リンク独立表示、Portal対象から終了済み契約の除外を実装した。全unit 340件合格・compileall合格。LINEブロック後もStripe請求を継続する仕様をユーザーが2026-12-23に確認したため、ブロックと解約の連動は行わない。ローカル参照画像 ref/ をGit管理対象から除外した。コミット 5bc9710、GitHub Actions run 51279508708 成功、Cloud Run chabot-service-00070-rcp へ反映し /health 200・デプロイ後ERRORログ0件を確認。実課金切替前の残作業はP1-2a参照。Stripe設定・実データの確認とE2Eは未実施。
 
 **2026-12-10 共通回答プロンプトの口調変更（本番反映済み）**: DEFAULT_SYSTEM_INSTRUCTIONの「少し毒舌で辛口」と例文3件を廃止し、丁寧な「です・ます」調で落ち着きと親しみやすさを持つ「臨床を一緒に考える先輩」の口調へ変更した。不足の指摘は何が不足しているか・理由・次に確認することまで添え、ユーモアは1回答最大1か所で説明をやわらげる短い比喩や軽い言い回しに限る。ユーザーの知識・能力、患者の症状・苦痛を笑いの対象にせず、危険兆候・深刻な状況ではユーモアを控える。knowledge/evidenceは「ユーモアや軽い言い回しは使わない」へ、assessmentの「『雑です』などの評価語だけで終えず」は「指摘の言葉だけで終えず」へ文言を合わせた。文字数・段落構成・安全上の条件は変更していない。全unit 306件合格。コミット `4e3282b`、GitHub Actions run `48428378064` 成功でCloud Run `chabot-service-00063-hxl` へ100%トラフィック反映、`/health` 200・デプロイ後ERRORログ0件を確認。実LINE端末での口調確認は未実施。
 
@@ -586,32 +586,32 @@ Gemini 3系（3.5/3.1 flash-lite）は `us-central1` のモデル一覧に表示
 - [ ] Stripe再送時のE2Eテスト
 - [ ] ログへStripe payloadや個人情報を過剰出力しないことを確認
 - [ ] Checkout完了の即時復旧経路を接続する（2026-10-09レビュー発見）: success_urlはsession_idなしの静的HTMLで、`SubscriptionService.handle_checkout_success`は未接続。Webhook遅延・欠落時はStripe再送（最大3日）待ちとなり、支払い済みユーザーがfree扱いになる窓がある。success_urlへのsession_id付与と完了時の同期、または定期reconciliationを追加する
-- [x] 未知Price IDでWebhookが恒久失敗する経路を解消（2026-12-23コード実装・ローカル検証済み・本番未反映）: subscription系更新・invoice.paid・checkout完了で `get_plan_from_price_id` のValueErrorを警告記録して完了扱いにし、Stripe再送を繰り返さない。
+- [x] 未知Price IDでWebhookが恒久失敗する経路を解消（2026-12-23コード実装・ローカル検証済み・本番反映済み）: subscription系更新・invoice.paid・checkout完了で `get_plan_from_price_id` のValueErrorを警告記録して完了扱いにし、Stripe再送を繰り返さない。
 
 ### P1-2a. Stripe実課金への移行計画（2026-12-23）
 
 #### 1. 契約情報の保存を復旧する（最優先）
 
-- [x] `app/services/stripe_service.py` の `_subscription_updates` が必ず出力する `stripe_subscription_created_at` を、`app/repositories/firestore_user_repository.py` の `update_subscription_data` で許可する（2026-12-23コード実装・ローカル検証済み・本番未反映）。旧契約の遅延イベント判定にも使う。保存許可と書き込み内容のunitテストを追加。
+- [x] `app/services/stripe_service.py` の `_subscription_updates` が必ず出力する `stripe_subscription_created_at` を、`app/repositories/firestore_user_repository.py` の `update_subscription_data` で許可する（2026-12-23コード実装・ローカル検証済み・本番反映済み）。旧契約の遅延イベント判定にも使う。保存許可と書き込み内容のunitテストを追加。
 - [ ] 既存テストは保存処理を AsyncMock に置換している。上記イベントで実リポジトリの検証を通し、Firestoreエミュレータでユーザー文書とイベント処理結果を読み戻す。失敗からの再送、同時実行、通知重複も検証する。CIへ `tests/unit/test_services/test_subscription_service.py` を追加済み（2026-12-23）。
 - [ ] 稼働版の差分と失敗イベントを読み取り確認し、影響があればStripeの最新状態と照合して復旧対象を確定する。再処理後に未反映・二重通知がないことを確認する。
 
 #### 2. 決済と利用権のずれを防ぐ
 
-- [x] 請求成功・失敗時のプラン解決を見直す（2026-12-23コード実装・ローカル検証済み・本番未反映）。invoice.paidで最新契約のPriceから有料プランを復元し、支払い成功より古い失敗イベントは無視、契約IDのない請求失敗で既存契約IDを上書きしない。未知Priceは失敗再送にせず完了記録する。
-- [x] `checkout.session.completed` ハンドラを追加し、Customer保有ユーザーとmetadata user_idの照合後に `_subscription_updates` で反映する（2026-12-23コード実装・ローカル検証済み・本番未反映）。成功画面は反映待ちと確認先を案内する文言へ修正。
-- [x] `/status` を終了済み以外の最新契約へ拡張し、past_due等の状態・解約予約・新旧請求期間形式を返す（2026-12-23コード実装・ローカル検証済み・本番未反映）。実効プランとStripe契約の区分表示・定期照合は未実装。
+- [x] 請求成功・失敗時のプラン解決を見直す（2026-12-23コード実装・ローカル検証済み・本番反映済み）。invoice.paidで最新契約のPriceから有料プランを復元し、支払い成功より古い失敗イベントは無視、契約IDのない請求失敗で既存契約IDを上書きしない。未知Priceは失敗再送にせず完了記録する。
+- [x] `checkout.session.completed` ハンドラを追加し、Customer保有ユーザーとmetadata user_idの照合後に `_subscription_updates` で反映する（2026-12-23コード実装・ローカル検証済み・本番反映済み）。成功画面は反映待ちと確認先を案内する文言へ修正。
+- [x] `/status` を終了済み以外の最新契約へ拡張し、past_due等の状態・解約予約・新旧請求期間形式を返す（2026-12-23コード実装・ローカル検証済み・本番反映済み）。実効プランとStripe契約の区分表示・定期照合は未実装。
 
 #### 3. 契約管理と登録情報変更を検証する
 
-- [x] 現行の新規Checkoutと既存契約のCustomer Portal経由を維持し、プラン選択画面に「お支払い方法・解約の管理」を独立表示する（2026-12-23コード実装・ローカル検証済み・本番未反映）。未払い契約もPortal対象とし、`incomplete_expired` を新規登録・Portal双方の終了扱いへ統一した。
+- [x] 現行の新規Checkoutと既存契約のCustomer Portal経由を維持し、プラン選択画面に「お支払い方法・解約の管理」を独立表示する（2026-12-23コード実装・ローカル検証済み・本番反映済み）。未払い契約もPortal対象とし、`incomplete_expired` を新規登録・Portal双方の終了扱いへ統一した。
 - [ ] Stripe側でBasic⇄Proの対象商品・Price、日割り差額、変更の適用日、解約時期、支払い再試行と利用停止の条件を確定する。カード・請求先・メール変更の可否を確認する。LINEブロック後も請求継続はユーザー確認済みの仕様とし、ブロック・再フォローと契約状態の連動は行わない。
 - [ ] テストモードで新規2プラン、連打・別タブ・途中離脱、変更両方向、更新失敗→カード変更→再決済、解約予約→撤回、期間満了→再登録を実行する。各段階で請求額・請求回数・契約数・適用日・Firestore・LINE通知・利用上限とコーパスが期待値に一致すること。別ユーザーの契約は参照・変更できないこと。
 
 #### 4. テストデータを分離して段階移行する
 
 - [ ] 現状のユーザー文書はStripe顧客・契約IDをモード別に分けていない。テスト由来のID・権限・未完了Checkout・イベントを棚卸しし、退避と移行を予行する。LINE本人情報、管理者付与、招待、クーポンは保持する。本番でテスト契約を有料判定せず、本人の新規決済で契約できること。
-- [x] 異なるモードのStripeイベントを保存前に拒否する（2026-12-23コード実装・ローカル検証済み・本番未反映）。API鍵のlive/test接頭辞とイベント `livemode` を照合する。
+- [x] 異なるモードのStripeイベントを保存前に拒否する（2026-12-23コード実装・ローカル検証済み・本番反映済み）。API鍵のlive/test接頭辞とイベント `livemode` を照合する。
 - [ ] `.github/workflows/deploy.yml` のSecret参照を環境別に分離し、切替時の版を固定する。鍵・現行と旧Price・金額・通貨・Portal設定・Webhook送信先と署名を同一アカウント／モードで検証する。
 - [ ] 上記合格後に限定公開する。Webhook失敗、反映遅延、契約差異、重複請求を監視し、異常時は新規申込とプラン変更を停止する。既存契約の解約・支払い方法更新・本番Webhook受信を維持し、復旧後の再照合まで予行してから全面公開する。
 
